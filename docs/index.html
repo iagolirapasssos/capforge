@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CapForge Playground</title>
+  <meta name="description" content="Compile a web app to APK, AAB and IPA in your browser, using GitHub Actions. No SDKs, no servers.">
+  <style>
+    :root { --bg:#0b1020; --card:#131a2e; --line:#26304d; --text:#e7ecf7; --muted:#97a3bf; --accent:#38bdf8; --ok:#34d399; --bad:#f87171; --warn:#fbbf24; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 32px 16px 8px; max-width: 880px; margin: auto; }
+    h1 { margin: 0 0 6px; font-size: 1.9rem; }
+    header p { color: var(--muted); margin: 0; }
+    main { max-width: 880px; margin: auto; padding: 16px; display: grid; gap: 16px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+    .card h2 { margin: 0 0 12px; font-size: 1.05rem; }
+    label { display: block; font-size: .85rem; color: var(--muted); margin: 10px 0 4px; }
+    input[type=text], input[type=password], select { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: #0d1428; color: var(--text); font-size: .95rem; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 600px) { .row { grid-template-columns: 1fr; } }
+    .checks { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 6px; }
+    .checks label { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--text); font-size: .95rem; }
+    button { background: var(--accent); color: #04121f; border: 0; border-radius: 10px; padding: 12px 18px; font-weight: 700; font-size: 1rem; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    .hint { color: var(--muted); font-size: .82rem; margin-top: 6px; }
+    .hint a, a { color: var(--accent); }
+    #log { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .82rem; white-space: pre-wrap; background: #070b16; border-radius: 10px; padding: 12px; min-height: 80px; max-height: 320px; overflow: auto; }
+    .jobs { display: grid; gap: 6px; margin-top: 10px; }
+    .job { display: flex; justify-content: space-between; padding: 8px 10px; border-radius: 8px; background: #0d1428; }
+    .ok { color: var(--ok); } .bad { color: var(--bad); } .run { color: var(--warn); }
+    .files a { display: block; padding: 8px 0; }
+    code { background: #0d1428; padding: 2px 6px; border-radius: 6px; }
+  </style>
+</head>
+<body>
+<header>
+  <h1>CapForge Playground</h1>
+  <p>Turn a web app into Android (APK, AAB) and iOS (IPA) files. Your browser talks straight to GitHub, and GitHub Actions does the build.</p>
+</header>
+<main>
+  <section class="card">
+    <h2>1. GitHub access</h2>
+    <label for="token">GitHub token</label>
+    <input id="token" type="password" placeholder="github_pat_... or ghp_..." autocomplete="off">
+    <div class="hint">Create one at <a href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=CapForge" target="_blank" rel="noopener">github.com/settings/tokens</a> with the <code>repo</code> and <code>workflow</code> scopes. It stays in this tab only and is sent only to api.github.com.</div>
+    <div class="row">
+      <div><label for="repo">Build repository (created if missing)</label><input id="repo" type="text" value="my-capforge-app"></div>
+      <div><label for="visibility">Visibility</label>
+        <select id="visibility"><option value="public">Public (free macOS minutes)</option><option value="private">Private</option></select></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>2. Your web app</h2>
+    <label for="folder">Project folder (must contain index.html or a package.json with a build script)</label>
+    <input id="folder" type="file" webkitdirectory multiple>
+    <div class="hint" id="folderInfo">No folder selected. node_modules, android and ios folders are skipped.</div>
+    <div class="row">
+      <div><label for="appName">App name</label><input id="appName" type="text" placeholder="My App"></div>
+      <div><label for="appId">App id</label><input id="appId" type="text" placeholder="com.example.myapp"></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>3. Build</h2>
+    <div class="checks">
+      <label><input type="checkbox" id="apk" checked> APK</label>
+      <label><input type="checkbox" id="aab" checked> AAB</label>
+      <label><input type="checkbox" id="ios" checked> iOS (IPA)</label>
+      <label><input type="checkbox" id="release" checked> Publish as GitHub Release</label>
+    </div>
+    <div class="row">
+      <div><label for="buildType">Build type</label><select id="buildType"><option>release</option><option>debug</option></select></div>
+      <div><label for="cap">Capacitor version</label><input id="cap" type="text" value="latest"></div>
+    </div>
+    <p class="hint">Without signing secrets, Android is signed with a temporary key and iOS comes out unsigned. Add your own keys as repository secrets (see the README) to get store-ready files.</p>
+    <button id="go">Compile</button>
+  </section>
+
+  <section class="card">
+    <h2>Progress</h2>
+    <div id="log">Waiting.</div>
+    <div class="jobs" id="jobs"></div>
+    <div class="files" id="files"></div>
+  </section>
+</main>
+<script type="module">
+  import { CapForge } from './lib/capforge.js';
+  const $ = (id) => document.getElementById(id);
+  const log = (m) => { const el = $('log'); el.textContent = (el.textContent === 'Waiting.' ? '' : el.textContent + '\n') + m; el.scrollTop = el.scrollHeight; };
+  $('token').value = sessionStorage.getItem('capforge_token') || '';
+  let files = [];
+  $('folder').addEventListener('change', async (e) => {
+    files = (await CapForge.filesFromFileList(e.target.files))
+      .filter((f) => !/(^|\/)(node_modules|android|ios|\.git)\//.test(f.path));
+    const size = files.reduce((s, f) => s + f.content.size, 0);
+    $('folderInfo').textContent = `${files.length} files, ${(size / 1048576).toFixed(1)} MB selected.`;
+  });
+  $('go').addEventListener('click', async () => {
+    const token = $('token').value.trim();
+    if (!token) return alert('Paste a GitHub token first.');
+    if (!files.length) return alert('Choose your project folder first.');
+    sessionStorage.setItem('capforge_token', token);
+    const platforms = [];
+    const formats = [];
+    if ($('apk').checked) formats.push('apk');
+    if ($('aab').checked) formats.push('aab');
+    if (formats.length) platforms.push('android');
+    if ($('ios').checked) platforms.push('ios');
+    if (!platforms.length) return alert('Pick at least one output.');
+    $('go').disabled = true; $('log').textContent = ''; $('jobs').innerHTML = ''; $('files').innerHTML = '';
+    const cf = new CapForge({ token, repo: $('repo').value.trim() });
+    const tag = $('release').checked ? `build-${new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)}` : '';
+    try {
+      const result = await cf.compile(files, {
+        private: $('visibility').value === 'private',
+        replace: true,
+        platforms, androidFormats: formats,
+        buildType: $('buildType').value,
+        appName: $('appName').value.trim(), appId: $('appId').value.trim(),
+        capacitorVersion: $('cap').value.trim() || 'latest',
+        releaseTag: tag,
+        onUpload: ({ done, total }) => { if (done === total || done % 20 === 0) log(`Uploaded ${done}/${total} files`); },
+        onProgress: (p) => {
+          if (p.stage === 'repo') log('Preparing repository...');
+          if (p.stage === 'upload') log(`Uploading to ${cf.slug}...`);
+          if (p.stage === 'dispatch') log('Starting the build on GitHub Actions...');
+          if (p.stage === 'running' && p.run && !p.jobs) log(`Build started: ${p.run.html_url}`);
+          if (p.jobs) $('jobs').innerHTML = p.jobs.map((j) => {
+            const s = j.conclusion || j.status;
+            const cls = j.conclusion === 'success' ? 'ok' : j.conclusion && j.conclusion !== 'skipped' ? 'bad' : 'run';
+            return `<div class="job"><span>${j.name}</span><span class="${cls}">${s}</span></div>`;
+          }).join('');
+        },
+      });
+      log(result.success ? 'Build finished successfully.' : `Build failed. Open the log: ${result.runUrl}`);
+      const links = [];
+      if (result.release) result.release.files.forEach((f) => links.push(`<a href="${f.url}">⬇ ${f.name} (${(f.size / 1048576).toFixed(1)} MB)</a>`));
+      result.artifacts.forEach((a) => links.push(`<a href="${a.page_url}" target="_blank" rel="noopener">📦 ${a.name}.zip (Actions artifact)</a>`));
+      links.push(`<a href="${result.runUrl}" target="_blank" rel="noopener">Open the build on GitHub</a>`);
+      $('files').innerHTML = links.join('');
+    } catch (e) {
+      log('Error: ' + e.message);
+    } finally {
+      $('go').disabled = false;
+    }
+  });
+</script>
+</body>
+</html>

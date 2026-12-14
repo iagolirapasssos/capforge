@@ -1,0 +1,6 @@
+node_modules/
+capforge-out/
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

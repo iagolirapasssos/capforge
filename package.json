@@ -1,0 +1,22 @@
+{
+  "name": "capforge",
+  "version": "0.1.0",
+  "description": "Compile web apps to Android (APK/AAB) and iOS (IPA) from JavaScript, using GitHub Actions as the build machine. No SDKs, no servers.",
+  "type": "module",
+  "main": "src/capforge.js",
+  "module": "src/capforge.js",
+  "types": "src/capforge.d.ts",
+  "exports": {
+    ".": { "types": "./src/capforge.d.ts", "default": "./src/capforge.js" }
+  },
+  "files": ["src", "workflow"],
+  "scripts": {
+    "sync": "node scripts/embed-workflow.mjs",
+    "check": "node --check src/capforge.js"
+  },
+  "keywords": ["capacitor", "android", "ios", "apk", "aab", "ipa", "github-actions", "build", "compiler", "webview"],
+  "author": "Francisco Iago Lira Passos",
+  "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/iagolirapasssos/capforge.git" },
+  "engines": { "node": ">=18" }
+}

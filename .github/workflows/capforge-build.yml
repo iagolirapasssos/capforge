@@ -1,0 +1,322 @@
+# CapForge build workflow
+# Turns a web project (HTML/JS/CSS or any framework with `npm run build`)
+# into Android (APK/AAB) and iOS (IPA) apps using Capacitor, entirely on
+# GitHub Actions runners. Generated and pushed by the CapForge JS API.
+# Docs: https://github.com/iagolirapasssos/capforge
+
+name: CapForge Build
+run-name: "CapForge build ${{ inputs.build_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "Unique id used by the CapForge client to find this run"
+        default: "manual"
+      platforms:
+        description: "Comma separated: android,ios"
+        default: "android,ios"
+      android_formats:
+        description: "Comma separated: apk,aab"
+        default: "apk,aab"
+      build_type:
+        description: "release or debug"
+        default: "release"
+      app_id:
+        description: "Bundle / application id, e.g. com.example.myapp (optional if capacitor.config exists)"
+        default: ""
+      app_name:
+        description: "App display name (optional if capacitor.config exists)"
+        default: ""
+      project_dir:
+        description: "Folder of the web project inside the repository"
+        default: "."
+      web_dir:
+        description: "Folder with the built web assets (auto-detected when empty)"
+        default: ""
+      capacitor_version:
+        description: "Capacitor npm version or tag"
+        default: "latest"
+      release_tag:
+        description: "If set, publish the binaries as a GitHub Release with this tag"
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  CI: "true"
+  PROJECT_DIR: ${{ inputs.project_dir }}
+  WEB_DIR_INPUT: ${{ inputs.web_dir }}
+  APP_ID_INPUT: ${{ inputs.app_id }}
+  APP_NAME_INPUT: ${{ inputs.app_name }}
+  CAP_VERSION: ${{ inputs.capacitor_version }}
+  BUILD_TYPE: ${{ inputs.build_type }}
+
+jobs:
+  android:
+    if: contains(inputs.platforms, 'android')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare Capacitor project
+        shell: bash
+        env:
+          PLATFORM: android
+        run: &prepare |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          [ -f package.json ] || npm init -y >/dev/null
+          npm install --no-audit --no-fund
+          if node -e "const p=require('./package.json');process.exit(p.scripts&&p.scripts.build?0:1)"; then
+            echo "Running npm run build"
+            npm run build
+          fi
+
+          # Detect where the web assets are
+          WEB_DIR="$WEB_DIR_INPUT"
+          if [ -z "$WEB_DIR" ]; then
+            for d in dist/browser dist build www public out .; do
+              if [ -f "$d/index.html" ]; then WEB_DIR="$d"; break; fi
+            done
+          fi
+          if [ -z "$WEB_DIR" ]; then
+            echo "::error::No index.html found. Set web_dir to the folder with your built web app."; exit 1
+          fi
+          if [ "$WEB_DIR" = "." ]; then
+            # Plain HTML project at the root: copy it to www/ so Capacitor can bundle it
+            mkdir -p www
+            for f in * .[!.]*; do
+              case "$f" in
+                www|node_modules|android|ios|package.json|package-lock.json|capacitor.config.*|.git|.github|resources) ;;
+                *) [ -e "$f" ] && cp -R "$f" www/ ;;
+              esac
+            done
+            WEB_DIR="www"
+          fi
+          echo "Web assets: $WEB_DIR"
+
+          npm install --no-audit --no-fund \
+            "@capacitor/core@$CAP_VERSION" "@capacitor/cli@$CAP_VERSION" "@capacitor/$PLATFORM@$CAP_VERSION"
+
+          if ls capacitor.config.* >/dev/null 2>&1; then
+            if [ -f capacitor.config.json ]; then
+              node -e "
+                const fs=require('fs');const c=JSON.parse(fs.readFileSync('capacitor.config.json','utf8'));
+                if(process.env.APP_ID_INPUT)c.appId=process.env.APP_ID_INPUT;
+                if(process.env.APP_NAME_INPUT)c.appName=process.env.APP_NAME_INPUT;
+                c.webDir=process.argv[1];
+                fs.writeFileSync('capacitor.config.json',JSON.stringify(c,null,2));" "$WEB_DIR"
+            fi
+          else
+            APP_ID="${APP_ID_INPUT:-com.capforge.app}"
+            APP_NAME="${APP_NAME_INPUT:-CapForge App}"
+            npx cap init "$APP_NAME" "$APP_ID" --web-dir "$WEB_DIR"
+          fi
+
+          [ -d "$PLATFORM" ] || npx cap add "$PLATFORM"
+
+          # Optional icons/splash from resources/icon.png and resources/splash.png
+          if [ -f resources/icon.png ] || [ -f assets/icon.png ]; then
+            npx --yes @capacitor/assets generate --$PLATFORM || echo "::warning::Icon generation failed, using default icons"
+          fi
+
+          npx cap sync "$PLATFORM"
+
+      - name: Build Android
+        shell: bash
+        env:
+          FORMATS: ${{ inputs.android_formats }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR/android"
+          chmod +x gradlew
+          OUT="$GITHUB_WORKSPACE/capforge-out"; mkdir -p "$OUT"
+          NAME=$(node -e "try{const c=require('../capacitor.config.json');console.log((c.appName||'app').replace(/[^A-Za-z0-9._-]+/g,'-'))}catch(e){console.log('app')}")
+
+          if [ "$BUILD_TYPE" = "debug" ]; then V=Debug; v=debug; else V=Release; v=release; fi
+          TASKS=""
+          [[ "$FORMATS" == *apk* ]] && TASKS="$TASKS assemble$V"
+          [[ "$FORMATS" == *aab* ]] && TASKS="$TASKS bundle$V"
+          ./gradlew $TASKS --no-daemon --stacktrace
+
+          if [ "$v" = "debug" ]; then
+            [[ "$FORMATS" == *apk* ]] && cp app/build/outputs/apk/debug/app-debug.apk "$OUT/$NAME-debug.apk"
+            [[ "$FORMATS" == *aab* ]] && cp app/build/outputs/bundle/debug/app-debug.aab "$OUT/$NAME-debug.aab"
+            exit 0
+          fi
+
+          # Release signing
+          if [ -n "${KS_B64:-}" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            KEY_PASS="${KEY_PASS:-$KS_PASS}"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret: signing with a temporary key. Fine for testing, NOT for Google Play updates."
+            KS_PASS=capforge; KEY_PASS=capforge; KS_ALIAS=capforge
+            keytool -genkeypair -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -alias "$KS_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=CapForge Temporary Key"
+          fi
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+
+          if [[ "$FORMATS" == *apk* ]]; then
+            UNSIGNED=$(ls app/build/outputs/apk/release/*.apk | head -1)
+            "$BT/zipalign" -p -f 4 "$UNSIGNED" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-pass "pass:$KS_PASS" \
+              --ks-key-alias "$KS_ALIAS" --key-pass "pass:$KEY_PASS" --out "$OUT/$NAME-release.apk" "$RUNNER_TEMP/aligned.apk"
+            "$BT/apksigner" verify "$OUT/$NAME-release.apk"
+          fi
+          if [[ "$FORMATS" == *aab* ]]; then
+            cp app/build/outputs/bundle/release/app-release.aab "$OUT/$NAME-release.aab"
+            jarsigner -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              -sigalg SHA256withRSA -digestalg SHA-256 "$OUT/$NAME-release.aab" "$KS_ALIAS"
+          fi
+          rm -f "$RUNNER_TEMP/release.jks"
+          ls -la "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android
+          path: capforge-out/*
+          if-no-files-found: error
+
+  ios:
+    if: contains(inputs.platforms, 'ios')
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare Capacitor project
+        shell: bash
+        env:
+          PLATFORM: ios
+        run: *prepare
+
+      - name: Build iOS
+        shell: bash
+        env:
+          P12_B64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+          P12_PASS: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+          TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+          EXPORT_METHOD: ${{ secrets.IOS_EXPORT_METHOD }}
+          SIGN_IDENTITY: ${{ secrets.IOS_CODE_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          cd "$PROJECT_DIR"
+          NAME=$(node -e "try{const c=require('./capacitor.config.json');console.log((c.appName||'app').replace(/[^A-Za-z0-9._-]+/g,'-'))}catch(e){console.log('app')}")
+          cd ios/App
+          if [ -d App.xcworkspace ]; then
+            [ -f Podfile ] && pod install
+            TARGET=(-workspace App.xcworkspace)
+          else
+            TARGET=(-project App.xcodeproj)
+          fi
+          if [ "$BUILD_TYPE" = "debug" ]; then CONFIG=Debug; else CONFIG=Release; fi
+          OUT="$GITHUB_WORKSPACE/capforge-out"; mkdir -p "$OUT"
+          ARCHIVE="$RUNNER_TEMP/App.xcarchive"
+
+          if [ -n "${P12_B64:-}" ] && [ -n "${PROFILE_B64:-}" ] && [ -n "${TEAM_ID:-}" ]; then
+            echo "Signing with your Apple certificate and provisioning profile"
+            KC="$RUNNER_TEMP/capforge.keychain-db"; KC_PASS=$(uuidgen)
+            security create-keychain -p "$KC_PASS" "$KC"
+            security set-keychain-settings -lut 21600 "$KC"
+            security unlock-keychain -p "$KC_PASS" "$KC"
+            echo "$P12_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -P "${P12_PASS:-}" -A -t cert -f pkcs12 -k "$KC"
+            security set-key-partition-list -S apple-tool:,apple: -k "$KC_PASS" "$KC" >/dev/null
+            security list-keychain -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+
+            echo "$PROFILE_B64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+            security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+            UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" "$RUNNER_TEMP/profile.plist")
+            PNAME=$(/usr/libexec/PlistBuddy -c "Print Name" "$RUNNER_TEMP/profile.plist")
+            for d in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+              mkdir -p "$d"; cp "$RUNNER_TEMP/profile.mobileprovision" "$d/$UUID.mobileprovision"
+            done
+
+            IDENTITY="${SIGN_IDENTITY:-iPhone Distribution}"
+            # Manual signing only on the App target (lines next to PRODUCT_BUNDLE_IDENTIFIER)
+            PBX=App.xcodeproj/project.pbxproj
+            perl -i -ne 'print unless /^\s*(CODE_SIGN_STYLE|DEVELOPMENT_TEAM|PROVISIONING_PROFILE_SPECIFIER|"?CODE_SIGN_IDENTITY(\[sdk=iphoneos\*\])?"?) = /' "$PBX"
+            perl -i -pe "s/^(\s*)(PRODUCT_BUNDLE_IDENTIFIER = [^;]+;)/\$1\$2\n\$1CODE_SIGN_STYLE = Manual;\n\$1DEVELOPMENT_TEAM = $TEAM_ID;\n\$1PROVISIONING_PROFILE_SPECIFIER = \"$PNAME\";\n\$1\"CODE_SIGN_IDENTITY[sdk=iphoneos*]\" = \"$IDENTITY\";/" "$PBX"
+
+            BUNDLE_ID=$(xcodebuild "${TARGET[@]}" -scheme App -configuration "$CONFIG" -showBuildSettings 2>/dev/null \
+              | awk -F' = ' '/ PRODUCT_BUNDLE_IDENTIFIER /{print $2; exit}')
+
+            xcodebuild "${TARGET[@]}" -scheme App -configuration "$CONFIG" -destination "generic/platform=iOS" \
+              -archivePath "$ARCHIVE" OTHER_CODE_SIGN_FLAGS="--keychain $KC" archive
+
+            cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>method</key><string>${EXPORT_METHOD:-app-store-connect}</string>
+            <key>teamID</key><string>$TEAM_ID</string>
+            <key>signingStyle</key><string>manual</string>
+            <key>provisioningProfiles</key><dict><key>$BUNDLE_ID</key><string>$PNAME</string></dict>
+          </dict></plist>
+          PLIST
+            xcodebuild -exportArchive -archivePath "$ARCHIVE" -exportPath "$RUNNER_TEMP/export" \
+              -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+            cp "$RUNNER_TEMP"/export/*.ipa "$OUT/$NAME.ipa"
+            security delete-keychain "$KC" || true
+          else
+            echo "::warning::No Apple signing secrets: building an UNSIGNED .ipa (re-sign it before installing, e.g. with your own certificate)."
+            xcodebuild "${TARGET[@]}" -scheme App -configuration "$CONFIG" -destination "generic/platform=iOS" \
+              -archivePath "$ARCHIVE" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" archive
+            mkdir -p "$RUNNER_TEMP/ipa/Payload"
+            cp -R "$ARCHIVE/Products/Applications/"*.app "$RUNNER_TEMP/ipa/Payload/"
+            (cd "$RUNNER_TEMP/ipa" && zip -qry "$OUT/$NAME-unsigned.ipa" Payload)
+          fi
+          ls -la "$OUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios
+          path: capforge-out/*
+          if-no-files-found: error
+
+  release:
+    needs: [android, ios]
+    if: ${{ !cancelled() && inputs.release_tag != '' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: binaries
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ls -la binaries
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" binaries/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" binaries/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "$TAG" --notes "Built by CapForge (run ${GITHUB_RUN_ID})."
+          fi

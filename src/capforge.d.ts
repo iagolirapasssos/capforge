@@ -1,0 +1,66 @@
+export declare const VERSION: string;
+export declare const WORKFLOW_FILE: string;
+export declare const WORKFLOW_YAML: string;
+
+export type FileContent = string | Uint8Array | ArrayBuffer | Blob;
+export type FileInput = Array<{ path: string; content: FileContent }> | Record<string, FileContent>;
+
+export interface BuildOptions {
+  platforms?: Array<'android' | 'ios'>;
+  androidFormats?: Array<'apk' | 'aab'>;
+  buildType?: 'release' | 'debug';
+  appId?: string;
+  appName?: string;
+  projectDir?: string;
+  webDir?: string;
+  capacitorVersion?: string;
+  releaseTag?: string;
+}
+
+export interface CompileOptions extends BuildOptions {
+  private?: boolean;
+  replace?: boolean;
+  onProgress?: (p: { stage: 'repo' | 'upload' | 'dispatch' | 'running' | 'done'; run?: any; jobs?: any[]; [k: string]: any }) => void;
+  onUpload?: (p: { done: number; total: number; path: string }) => void;
+}
+
+export interface CompileResult {
+  buildId: string;
+  run: any;
+  success: boolean;
+  runUrl: string;
+  artifacts: Array<{ id: number; name: string; size_in_bytes: number; page_url: string; [k: string]: any }>;
+  release: null | { tag_name: string; html_url: string; files: Array<{ name: string; size: number; url: string }> };
+}
+
+export declare class CapForgeError extends Error {
+  status?: number;
+  response?: any;
+  hint?: string;
+}
+
+export declare class CapForge {
+  constructor(opts: { token: string; repo: string; owner?: string; branch?: string; apiBase?: string; fetch?: typeof fetch });
+  owner: string | null;
+  repo: string;
+  branch: string;
+  readonly slug: string;
+  request(method: string, path: string, body?: any, opts?: { accept?: string; raw?: boolean }): Promise<any>;
+  ensureRepo(opts?: { private?: boolean; description?: string }): Promise<any>;
+  pushFiles(files: FileInput, opts?: { message?: string; replace?: boolean; includeWorkflow?: boolean; onProgress?: (p: { done: number; total: number; path: string }) => void }): Promise<any>;
+  installWorkflow(): Promise<any>;
+  build(opts?: BuildOptions): Promise<{ buildId: string; run: any }>;
+  getRun(runId: number): Promise<any>;
+  getJobs(runId: number): Promise<any[]>;
+  waitForRun(runId: number, opts?: { onProgress?: (s: { run: any; jobs: any[] }) => void; interval?: number; timeout?: number; signal?: AbortSignal }): Promise<any>;
+  cancelRun(runId: number): Promise<null>;
+  listArtifacts(runId: number): Promise<CompileResult['artifacts']>;
+  downloadArtifact(artifactId: number): Promise<ArrayBuffer>;
+  getRelease(tag: string): Promise<NonNullable<CompileResult['release']>>;
+  getJobLog(jobId: number): Promise<string>;
+  compile(files: FileInput, options?: CompileOptions): Promise<CompileResult>;
+  static filesFromFileList(list: FileList | File[]): Promise<Array<{ path: string; content: File }>>;
+  static filesFromDirectory(dir: string): Promise<Array<{ path: string; content: Uint8Array }>>;
+}
+
+export default CapForge;
