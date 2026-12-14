@@ -78,6 +78,7 @@ jobs:
       - name: Publish release ai-buildserver
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           NOTES="App Inventor build server built from ${SOURCE_REPO}@${{ steps.pkg.outputs.commit }}. Used by workflow/appinventor-build.yml."
