@@ -123,6 +123,7 @@ jobs:
           cat > "$RUNNER_TEMP/launcher/CapForgeIosMain.java" <<'JAVA'
           public class CapForgeIosMain {
             public static void main(String[] args) throws Exception {
+              com.google.appinventor.buildserver.util.Execution.disableTimeouts();
               com.google.appinventor.buildserver.tasks.ios.IosBuildFactory.install();
               com.google.appinventor.buildserver.Main.main(args);
             }
