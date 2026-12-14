@@ -1,0 +1,54 @@
+# Temporary: finds why codesign fails in the iOS self-test. Removed after use.
+name: tmp sign diag
+on: workflow_dispatch
+jobs:
+  diag:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: |
+          set -x
+          mkdir -p w && cd w
+          unzip -q ../examples/appinventor/ios-selftest.aia android.keystore assets/CapForgeTest.mobileprovision
+          security cms -D -i assets/CapForgeTest.mobileprovision > p.plist
+          /usr/libexec/PlistBuddy -c 'Print :DeveloperCertificates:0' p.plist > cert.der || true
+          ls -la; openssl x509 -inform der -in cert.der -noout -subject -issuer -dates || true
+          openssl x509 -inform der -in cert.der -out cert.pem
+          keytool -list -v -keystore android.keystore -storepass android | head -30
+          cat > P.java <<'J'
+          import java.io.*; import java.security.*; import java.security.cert.*;
+          public class P { public static void main(String[] a) throws Exception {
+            KeyStore ks = KeyStore.getInstance("JKS"); ks.load(new FileInputStream("android.keystore"), "android".toCharArray());
+            Key k = ks.getKey("androidkey", "android".toCharArray());
+            java.security.cert.Certificate c = CertificateFactory.getInstance("X.509").generateCertificate(new FileInputStream("cert.pem"));
+            System.out.println("pub match: " + java.util.Arrays.equals(c.getPublicKey().getEncoded(), ks.getCertificate("androidkey").getPublicKey().getEncoded()));
+            KeyStore o = KeyStore.getInstance("PKCS12"); o.load(null, "appinventor".toCharArray());
+            o.setKeyEntry("appinventor", k, "appinventor".toCharArray(), new java.security.cert.Certificate[]{c});
+            o.store(new FileOutputStream(a[0]), "appinventor".toCharArray()); } }
+          J
+          javac P.java
+          java P default.p12
+          java -Dkeystore.pkcs12.legacy=true P legacy.p12
+          openssl pkcs12 -info -in default.p12 -passin pass:appinventor -noout 2>&1 | head
+          openssl pkcs12 -info -in legacy.p12 -passin pass:appinventor -noout -legacy 2>&1 | head
+          cp /usr/bin/true bin1
+          for v in default legacy; do
+            kc="$PWD/$v.keychain"
+            security create-keychain -p appinventor "$kc"
+            security import $v.p12 -k "$kc" -t agg -f pkcs12 -P appinventor -T /usr/bin/codesign
+            security unlock-keychain -p appinventor "$kc"
+            security set-keychain-settings -lut 7200 "$kc"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k appinventor "$kc"
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -k appinventor "$kc" | tail -3
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            security find-identity -v -p codesigning "$kc"
+            security find-identity -p codesigning "$kc"
+            security dump-keychain "$kc" | grep -E 'class|labl' | head
+            h=$(security find-identity -p codesigning "$kc" | awk 'NR==1{print $2}')
+            cp bin1 bin-$v
+            codesign --force --sign "$h" --timestamp=none bin-$v; echo "codesign $v: $?"
+            codesign --force --sign "$h" --timestamp=none --keychain "$kc" bin-$v; echo "codesign kc $v: $?"
+          done
+          echo done
