@@ -77,6 +77,28 @@ for (const a of result.artifacts) {
 }
 ```
 
+## MIT App Inventor projects (native APK and AAB)
+
+CapForge can also compile an [MIT App Inventor](https://appinventor.mit.edu) project (`.aia`)
+into a **native** Android app, with the App Inventor build server running on GitHub Actions.
+No App Inventor build server of your own is needed.
+
+```js
+const cf = new CapForge({ token: 'ghp_your_token', repo: 'my-ai-app' });
+const aia = document.querySelector('input[type=file]').files[0]; // MyApp.aia
+const result = await cf.compileAppInventor(aia, { formats: ['apk', 'aab'], releaseTag: 'v1' });
+console.log(result.success, result.release?.files);
+```
+
+- The build server comes from the release [`ai-buildserver`](https://github.com/iagolirapasssos/capforge/releases/tag/ai-buildserver),
+  built from [appinventor-sources](https://github.com/iagolirapasssos/appinventor-sources) by
+  `.github/workflows/appinventor-buildserver.yml`.
+- **Signing:** an App Inventor build zip that holds `android.keystore` is signed with it, and the
+  repository is then always created private. You can also store a keystore as the secret
+  `ANDROID_KEYSTORE_BASE64` (password `android`, as in App Inventor). Without one, each build gets a new key,
+  and an installed app can not be updated with it.
+- iOS (IPA) for App Inventor projects is not available yet.
+
 ## The GitHub token
 
 The token is only used to call `api.github.com`.

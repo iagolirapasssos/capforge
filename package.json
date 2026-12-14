@@ -1,6 +1,6 @@
 {
   "name": "capforge",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Compile web apps to Android (APK/AAB) and iOS (IPA) from JavaScript, using GitHub Actions as the build machine. No SDKs, no servers.",
   "type": "module",
   "main": "src/capforge.js",

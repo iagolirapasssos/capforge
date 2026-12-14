@@ -59,8 +59,24 @@ export declare class CapForge {
   getRelease(tag: string): Promise<NonNullable<CompileResult['release']>>;
   getJobLog(jobId: number): Promise<string>;
   compile(files: FileInput, options?: CompileOptions): Promise<CompileResult>;
+  buildAppInventor(options?: AppInventorBuildOptions): Promise<{ buildId: string; run: any }>;
+  compileAppInventor(aia: Blob | ArrayBuffer | Uint8Array, options?: AppInventorBuildOptions): Promise<CompileResult>;
   static filesFromFileList(list: FileList | File[]): Promise<Array<{ path: string; content: File }>>;
   static filesFromDirectory(dir: string): Promise<Array<{ path: string; content: Uint8Array }>>;
 }
 
 export default CapForge;
+
+export interface AppInventorBuildOptions {
+  formats?: Array<'apk' | 'aab'>;
+  projectFile?: string;
+  outputName?: string;
+  releaseTag?: string;
+  buildserverUrl?: string;
+  private?: boolean;
+  onProgress?: (p: { stage: string; [k: string]: any }) => void;
+  onUpload?: (info: { done: number; total: number; path: string }) => void;
+}
+export declare const AI_WORKFLOW_FILE: string;
+export declare const AI_WORKFLOW_YAML: string;
+export declare const AI_BUILDSERVER_URL: string;

@@ -4,9 +4,10 @@
  * MIT License — https://github.com/iagolirapasssos/capforge
  */
 import { WORKFLOW_YAML, WORKFLOW_FILE } from './workflow.js';
+import { AI_WORKFLOW_YAML, AI_WORKFLOW_FILE, AI_BUILDSERVER_URL } from './appinventor-workflow.js';
 
-export { WORKFLOW_YAML, WORKFLOW_FILE };
-export const VERSION = '0.1.0';
+export { WORKFLOW_YAML, WORKFLOW_FILE, AI_WORKFLOW_YAML, AI_WORKFLOW_FILE, AI_BUILDSERVER_URL };
+export const VERSION = '0.2.0';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -19,6 +20,25 @@ export class CapForgeError extends Error {
     this.response = response;
     this.hint = hint;
   }
+}
+
+/** True when a zip (as bytes) has an entry with this exact name (reads the central directory). */
+function zipHasEntry(bytes, name) {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (dv.getUint32(i, true) !== 0x06054b50) continue;
+    let p = dv.getUint32(i + 16, true);
+    const count = dv.getUint16(i + 10, true);
+    const dec = new TextDecoder();
+    for (let n = 0; n < count && p + 46 <= bytes.length; n++) {
+      if (dv.getUint32(p, true) !== 0x02014b50) break;
+      const len = dv.getUint16(p + 28, true), extra = dv.getUint16(p + 30, true), com = dv.getUint16(p + 32, true);
+      if (dec.decode(bytes.subarray(p + 46, p + 46 + len)) === name) return true;
+      p += 46 + len + extra + com;
+    }
+    return false;
+  }
+  return false;
 }
 
 function toBase64(bytes) {
@@ -169,15 +189,17 @@ export class CapForge {
    * @param {object} [opts]
    * @param {string} [opts.message]
    * @param {boolean} [opts.replace=false] Replace the whole repository content (keeps the build workflow)
-   * @param {boolean} [opts.includeWorkflow=true] Also write .github/workflows/capforge-build.yml
+   * @param {boolean} [opts.includeWorkflow=true] Also write the build workflow
+   * @param {{file:string, yaml:string}} [opts.workflow] Which workflow to write (default: the Capacitor one)
    * @param {(info:{done:number,total:number,path:string})=>void} [opts.onProgress]
    */
-  async pushFiles(files, { message = 'Update app (CapForge)', replace = false, includeWorkflow = true, onProgress } = {}) {
+  async pushFiles(files, { message = 'Update app (CapForge)', replace = false, includeWorkflow = true, workflow, onProgress } = {}) {
     await this._resolveOwner();
     const list = normalizeFiles(files);
     if (includeWorkflow) {
-      const filtered = list.filter((f) => f.path !== WORKFLOW_FILE);
-      filtered.push({ path: WORKFLOW_FILE, content: WORKFLOW_YAML });
+      const wf = workflow || { file: WORKFLOW_FILE, yaml: WORKFLOW_YAML };
+      const filtered = list.filter((f) => f.path !== wf.file);
+      filtered.push({ path: wf.file, content: wf.yaml });
       list.length = 0; list.push(...filtered);
     }
     const ref = await this._getOrInitRef();
@@ -260,7 +282,14 @@ export class CapForge {
       capacitor_version: o.capacitorVersion || 'latest',
       release_tag: o.releaseTag || '',
     };
-    const wf = WORKFLOW_FILE.split('/').pop();
+    const run = await this._dispatch(WORKFLOW_FILE, inputs);
+    return { buildId, run };
+  }
+
+  /** Start a workflow_dispatch run and find it by its build_id. @private */
+  async _dispatch(workflowFile, inputs) {
+    const buildId = inputs.build_id;
+    const wf = workflowFile.split('/').pop();
     // Right after a push GitHub may not know the workflow yet: retry a few times
     for (let attempt = 0; ; attempt++) {
       try {
@@ -275,7 +304,7 @@ export class CapForge {
       await sleep(i === 0 ? 2000 : 3000);
       const runs = await this.request('GET', `/repos/${this.slug}/actions/workflows/${wf}/runs?event=workflow_dispatch&per_page=30`);
       const run = (runs.workflow_runs || []).find((r) => (r.display_title || r.name || '').includes(buildId));
-      if (run) return { buildId, run };
+      if (run) return run;
     }
     throw new CapForgeError('The build was requested but its run did not show up. Check the Actions tab of the repository.');
   }
@@ -359,18 +388,76 @@ export class CapForge {
     await this.pushFiles(files, { replace, onProgress: onUpload });
     say('dispatch');
     const { run, buildId } = await this.build(buildOpts);
+    return this._follow(run, buildId, buildOpts.releaseTag, say);
+  }
+
+  /** Wait for a run and collect artifacts and release. @private */
+  async _follow(run, buildId, releaseTag, say) {
     say('running', { run });
     const final = await this.waitForRun(run.id, { onProgress: (s) => say('running', s) });
     const artifacts = await this.listArtifacts(run.id);
     let release = null;
-    if (buildOpts.releaseTag && final.conclusion === 'success') {
+    if (releaseTag && final.conclusion === 'success') {
       for (let i = 0; i < 10 && !release; i++) {
-        try { release = await this.getRelease(buildOpts.releaseTag); } catch { await sleep(3000); }
+        try { release = await this.getRelease(releaseTag); } catch { await sleep(3000); }
       }
     }
     const result = { buildId, run: final, success: final.conclusion === 'success', artifacts, release, runUrl: final.html_url };
     say('done', result);
     return result;
+  }
+
+  // ---------- MIT App Inventor ----------
+
+  /**
+   * Start a native build of an App Inventor project already in the repository
+   * (see compileAppInventor). Uses the App Inventor build server on GitHub Actions.
+   * @param {object} [o]
+   * @param {string[]} [o.formats=['apk']]  'apk' and/or 'aab'
+   * @param {string} [o.projectFile='project.aia']
+   * @param {string} [o.outputName]  file name without extension
+   * @param {string} [o.releaseTag]
+   * @param {string} [o.buildserverUrl]  where BuildServer.tar.gz is downloaded from
+   */
+  async buildAppInventor(o = {}) {
+    await this._resolveOwner();
+    const buildId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    const inputs = {
+      build_id: buildId,
+      formats: (o.formats || ['apk']).join(','),
+      project_file: o.projectFile || 'project.aia',
+      output_name: o.outputName || '',
+      buildserver_url: o.buildserverUrl || AI_BUILDSERVER_URL,
+      release_tag: o.releaseTag || '',
+    };
+    const run = await this._dispatch(AI_WORKFLOW_FILE, inputs);
+    return { buildId, run };
+  }
+
+  /**
+   * Compile an MIT App Inventor project (.aia, or the build zip that App Inventor
+   * exports with the project's android.keystore) into a native APK and/or AAB.
+   * When the zip holds a keystore the repository is always created private.
+   * @param {Blob|ArrayBuffer|Uint8Array} aia
+   * @param {object} [options] same as buildAppInventor(), plus `private`, `onProgress`, `onUpload`
+   */
+  async compileAppInventor(aia, options = {}) {
+    const { onProgress, onUpload, private: isPrivate, ...buildOpts } = options;
+    const say = (stage, extra = {}) => onProgress && onProgress({ stage, ...extra });
+    const projectFile = buildOpts.projectFile || 'project.aia';
+    const bytes = await toBytes(aia);
+    const hasKeystore = zipHasEntry(bytes, 'android.keystore');
+    say('repo');
+    await this.ensureRepo({ private: hasKeystore ? true : isPrivate, description: 'App Inventor app built with CapForge' });
+    say('upload');
+    await this.pushFiles([{ path: projectFile, content: bytes }], {
+      message: 'Update App Inventor project (CapForge)',
+      workflow: { file: AI_WORKFLOW_FILE, yaml: AI_WORKFLOW_YAML },
+      onProgress: onUpload,
+    });
+    say('dispatch');
+    const { run, buildId } = await this.buildAppInventor({ ...buildOpts, projectFile });
+    return this._follow(run, buildId, buildOpts.releaseTag, say);
   }
 
   // ---------- helpers to collect files ----------

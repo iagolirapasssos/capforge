@@ -1,0 +1,133 @@
+# CapForge App Inventor build workflow
+# Compiles an MIT App Inventor project (.aia) into a native Android APK and/or
+# AAB with the App Inventor build server, entirely on a GitHub Actions runner.
+# Generated and pushed by the CapForge JS API (compileAppInventor).
+# Docs: https://github.com/iagolirapasssos/capforge
+
+name: App Inventor Build
+run-name: "App Inventor build ${{ inputs.build_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "Unique id used by the CapForge client to find this run"
+        default: "manual"
+      formats:
+        description: "Comma separated: apk,aab"
+        default: "apk,aab"
+      project_file:
+        description: "Path of the .aia project in this repository"
+        default: "project.aia"
+      output_name:
+        description: "File name for the output, without extension (default: the app name)"
+        default: ""
+      buildserver_url:
+        description: "Where to download BuildServer.tar.gz"
+        default: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
+      release_tag:
+        description: "If set, publish the binaries as a GitHub Release with this tag"
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      FORMATS: ${{ inputs.formats }}
+      PROJECT_FILE: ${{ inputs.project_file }}
+      OUTPUT_NAME: ${{ inputs.output_name }}
+      BS_URL: ${{ inputs.buildserver_url }}
+      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Download the App Inventor build server
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bs"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bs.tar.gz" "$BS_URL"
+          tar -xzf "$RUNNER_TEMP/bs.tar.gz" -C "$RUNNER_TEMP/bs"
+          ls "$RUNNER_TEMP/bs/lib" | wc -l
+
+      - name: Prepare project
+        run: |
+          set -euo pipefail
+          [ -f "$PROJECT_FILE" ] || { echo "::error::Project file $PROJECT_FILE not found"; exit 1; }
+          cp "$PROJECT_FILE" "$RUNNER_TEMP/project.zip"
+          if [ -n "$KEYSTORE_B64" ]; then
+            # Use the keystore from the ANDROID_KEYSTORE_BASE64 secret (App Inventor keystores use the password "android")
+            mkdir -p "$RUNNER_TEMP/ks"
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/ks/android.keystore"
+            (cd "$RUNNER_TEMP/ks" && zip -q "$RUNNER_TEMP/project.zip" android.keystore)
+            echo "Using the keystore from the ANDROID_KEYSTORE_BASE64 secret"
+          elif unzip -l "$RUNNER_TEMP/project.zip" | grep -q ' android.keystore$'; then
+            echo "Using the keystore inside the project"
+          else
+            echo "::warning::No keystore: a new one is created for this build. Updates of an installed app need the same keystore every time."
+          fi
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir -p dist "$RUNNER_TEMP/dex"
+          IFS=',' read -ra FMTS <<< "$FORMATS"
+          for f in "${FMTS[@]}"; do
+            f="$(echo "$f" | tr -d ' ')"
+            [ -z "$f" ] && continue
+            out="$RUNNER_TEMP/out-$f"; mkdir -p "$out"
+            args=(--inputZipFile "$RUNNER_TEMP/project.zip" --userName capforge --outputDir "$out"
+                  --dexCacheDir "$RUNNER_TEMP/dex" --ext "$f")
+            [ -n "$OUTPUT_NAME" ] && args+=(--outputFileName "$OUTPUT_NAME.$f")
+            echo "::group::Build $f"
+            java -Xmx5g -cp "$RUNNER_TEMP/bs/lib/*" com.google.appinventor.buildserver.Main "${args[@]}" 2>&1 | tee "dist/build-$f.log"
+            status=${PIPESTATUS[0]}
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::The $f build failed (status $status). See dist/build-$f.log"
+              grep -iE "error|exception" "dist/build-$f.log" | head -20 || true
+              exit 1
+            fi
+            found=$(find "$out" -maxdepth 1 -name "*.$f" | head -1)
+            [ -n "$found" ] || { echo "::error::No .$f was produced"; exit 1; }
+            cp "$found" dist/
+          done
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appinventor-android
+          path: |
+            dist/*.apk
+            dist/*.aab
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: appinventor-build-logs
+          path: dist/*.log
+          if-no-files-found: ignore
+
+      - name: Publish release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(dist/*.apk dist/*.aab)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" --title "$TAG" --notes "Built with CapForge from ${PROJECT_FILE}"
+          fi

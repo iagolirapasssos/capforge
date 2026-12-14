@@ -1,0 +1,89 @@
+# Builds the App Inventor build server (BuildServer.jar and its libraries) from
+# iagolirapasssos/appinventor-sources and publishes it as the release
+# "ai-buildserver" of this repository. The App Inventor build workflow
+# (workflow/appinventor-build.yml) downloads it from there.
+
+name: App Inventor build server
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "App Inventor sources repository"
+        default: "iagolirapasssos/appinventor-sources"
+      source_ref:
+        description: "Branch, tag or commit to build"
+        default: "master"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/appinventor-buildserver.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  buildserver:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/appinventor-sources' }}
+      SOURCE_REF: ${{ inputs.source_ref || 'master' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ env.SOURCE_REF }}
+          path: appinventor-sources
+          fetch-depth: 1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Ant
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ant
+
+      - name: Build the build server
+        working-directory: appinventor-sources/appinventor/buildserver
+        run: ant BuildServer
+
+      - name: Package
+        id: pkg
+        run: |
+          set -euo pipefail
+          RUN=appinventor-sources/appinventor/buildserver/build/run
+          ls "$RUN/lib" | head -50
+          tar -czf BuildServer.tar.gz -C "$RUN" lib
+          echo "commit=$(git -C appinventor-sources rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          ls -la BuildServer.tar.gz
+
+      - name: Smoke test (builds a tiny project to APK)
+        run: |
+          set -euo pipefail
+          mkdir -p smoke/bs smoke/out smoke/dex
+          tar -xzf BuildServer.tar.gz -C smoke/bs
+          AIA=appinventor-sources/appinventor/PlayerApp/appdata.aia
+          if [ -f "$AIA" ]; then
+            java -Xmx4g -cp "smoke/bs/lib/*" com.google.appinventor.buildserver.Main \
+              --inputZipFile "$AIA" --userName smoke@capforge --outputDir smoke/out \
+              --dexCacheDir smoke/dex --ext apk
+            ls -la smoke/out
+            ls smoke/out/*.apk
+          else
+            echo "::warning::No sample project to test with"
+          fi
+
+      - name: Publish release ai-buildserver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          NOTES="App Inventor build server built from ${SOURCE_REPO}@${{ steps.pkg.outputs.commit }}. Used by workflow/appinventor-build.yml."
+          if gh release view ai-buildserver >/dev/null 2>&1; then
+            gh release edit ai-buildserver --notes "$NOTES"
+          else
+            gh release create ai-buildserver --title "App Inventor build server" --notes "$NOTES" --latest=false
+          fi
+          gh release upload ai-buildserver BuildServer.tar.gz --clobber
