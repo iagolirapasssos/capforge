@@ -1,0 +1,6 @@
+{
+  "package": "com.capforge.deviceinfo",
+  "className": "DeviceInfo",
+  "description": "Model, system and language of the phone, on Android and iOS.",
+  "version": 1
+}

@@ -1,0 +1,6 @@
+{
+  "package": "com.capforge.haptics",
+  "className": "Haptics",
+  "description": "Vibration and touch feedback, on Android and iOS.",
+  "version": 1
+}

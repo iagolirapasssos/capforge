@@ -42,3 +42,16 @@ jobs:
       buildserver_url: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
       release_tag: ""
       output_branch: capforge-output-selftest-ios
+
+  # Same, with three extensions that carry Swift code: the iOS player is rebuilt
+  # with their Swift classes before the IPA is made.
+  build-ios-ext:
+    uses: ./.github/workflows/appinventor-build.yml
+    with:
+      build_id: selftest-ios-ext-${{ github.run_id }}
+      formats: ipa
+      project_file: examples/appinventor/ios-ext-selftest.aia
+      output_name: ""
+      buildserver_url: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
+      release_tag: ""
+      output_branch: capforge-output-selftest-ios-ext

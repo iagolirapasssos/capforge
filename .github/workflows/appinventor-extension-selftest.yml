@@ -1,5 +1,5 @@
-# Self-test of workflow/appinventor-extension.yml: builds the TextTools example
-# extension (Java for Android, Swift for iOS) into an .aix.
+# Self-test of workflow/appinventor-extension.yml: builds the example
+# extensions (Java for Android, Swift for iOS) into an .aix.
 
 name: App Inventor extension self-test
 
@@ -19,8 +19,26 @@ jobs:
   texttools:
     uses: ./.github/workflows/appinventor-extension.yml
     with:
-      build_id: selftest-ext-${{ github.run_id }}
+      build_id: selftest-ext-texttools-${{ github.run_id }}
       appinventor_sources: iagolirapasssos/appinventor-sources
       appinventor_ref: capforge-build
-      output_branch: capforge-output-selftest-ext
+      output_branch: capforge-output-selftest-ext-texttools
       extension_dir: examples/appinventor-extension/texttools
+
+  deviceinfo:
+    uses: ./.github/workflows/appinventor-extension.yml
+    with:
+      build_id: selftest-ext-deviceinfo-${{ github.run_id }}
+      appinventor_sources: iagolirapasssos/appinventor-sources
+      appinventor_ref: capforge-build
+      output_branch: capforge-output-selftest-ext-deviceinfo
+      extension_dir: examples/appinventor-extension/deviceinfo
+
+  haptics:
+    uses: ./.github/workflows/appinventor-extension.yml
+    with:
+      build_id: selftest-ext-haptics-${{ github.run_id }}
+      appinventor_sources: iagolirapasssos/appinventor-sources
+      appinventor_ref: capforge-build
+      output_branch: capforge-output-selftest-ext-haptics
+      extension_dir: examples/appinventor-extension/haptics
