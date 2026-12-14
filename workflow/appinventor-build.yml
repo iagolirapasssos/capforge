@@ -28,6 +28,9 @@ on:
       release_tag:
         description: "If set, publish the binaries as a GitHub Release with this tag"
         default: ""
+      output_branch:
+        description: "If set, also save the binaries on this branch (replaced on every build) so a browser can download them through the API"
+        default: ""
 
 permissions:
   contents: write
@@ -151,3 +154,27 @@ jobs:
           else
             gh release create "$TAG" "${files[@]}" --title "$TAG" --notes "Built with CapForge from ${PROJECT_FILE}"
           fi
+
+      - name: Save the binaries on the output branch
+        if: inputs.output_branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.output_branch }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          tmp="$RUNNER_TEMP/output-branch"
+          mkdir -p "$tmp"
+          files=(dist/*.apk dist/*.aab)
+          cp "${files[@]}" "$tmp"/
+          cd "$tmp"
+          names=(*.apk *.aab)
+          printf '%s\n' "${names[@]}" | jq -R . | jq -sc --arg id "$BUILD_ID" '{build_id: $id, files: .}' > build.json
+          cat build.json
+          git init -q -b "$BRANCH"
+          git config user.name "capforge-bot"
+          git config user.email "capforge-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Binaries of build $BUILD_ID"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"

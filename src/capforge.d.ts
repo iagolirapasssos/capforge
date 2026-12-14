@@ -56,6 +56,8 @@ export declare class CapForge {
   cancelRun(runId: number): Promise<null>;
   listArtifacts(runId: number): Promise<CompileResult['artifacts']>;
   downloadArtifact(artifactId: number): Promise<ArrayBuffer>;
+  /** Download the binaries a build saved on its output branch (works in the browser). */
+  downloadOutputs(buildId?: string, o?: { branch?: string }): Promise<Array<{ name: string; size: number; data: ArrayBuffer }>>;
   getRelease(tag: string): Promise<NonNullable<CompileResult['release']>>;
   getJobLog(jobId: number): Promise<string>;
   compile(files: FileInput, options?: CompileOptions): Promise<CompileResult>;
@@ -73,6 +75,8 @@ export interface AppInventorBuildOptions {
   outputName?: string;
   releaseTag?: string;
   buildserverUrl?: string;
+  /** Also save the binaries on this branch so the browser can download them with downloadOutputs() */
+  outputBranch?: string;
   private?: boolean;
   onProgress?: (p: { stage: string; [k: string]: any }) => void;
   onUpload?: (info: { done: number; total: number; path: string }) => void;

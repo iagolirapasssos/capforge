@@ -418,6 +418,8 @@ export class CapForge {
    * @param {string} [o.outputName]  file name without extension
    * @param {string} [o.releaseTag]
    * @param {string} [o.buildserverUrl]  where BuildServer.tar.gz is downloaded from
+   * @param {string} [o.outputBranch]  also save the binaries on this branch, so a browser
+   *   can download them with downloadOutputs() (releases and artifacts are blocked by CORS)
    */
   async buildAppInventor(o = {}) {
     await this._resolveOwner();
@@ -429,6 +431,7 @@ export class CapForge {
       output_name: o.outputName || '',
       buildserver_url: o.buildserverUrl || AI_BUILDSERVER_URL,
       release_tag: o.releaseTag || '',
+      output_branch: o.outputBranch || '',
     };
     const run = await this._dispatch(AI_WORKFLOW_FILE, inputs);
     return { buildId, run };
@@ -458,6 +461,37 @@ export class CapForge {
     say('dispatch');
     const { run, buildId } = await this.buildAppInventor({ ...buildOpts, projectFile });
     return this._follow(run, buildId, buildOpts.releaseTag, say);
+  }
+
+  /**
+   * Download the binaries a build saved on its output branch (see `outputBranch`).
+   * Works in the browser, also for private repositories.
+   * @param {string} [buildId]  when given, fail unless the branch holds this build
+   * @param {object} [o]
+   * @param {string} [o.branch='capforge-output']
+   * @returns {Promise<Array<{name: string, size: number, data: ArrayBuffer}>>}
+   */
+  async downloadOutputs(buildId, { branch = 'capforge-output' } = {}) {
+    await this._resolveOwner();
+    const tree = await this.request('GET', `/repos/${this.slug}/git/trees/${encodeURIComponent(branch)}`);
+    const blobs = Object.fromEntries((tree.tree || []).filter((e) => e.type === 'blob').map((e) => [e.path, e]));
+    const raw = async (entry) => {
+      const res = await this.request('GET', `/repos/${this.slug}/git/blobs/${entry.sha}`, null,
+        { accept: 'application/vnd.github.raw', raw: true });
+      if (!res.ok) throw new CapForgeError(`Download of ${entry.path} failed (${res.status})`, { status: res.status });
+      return res.arrayBuffer();
+    };
+    if (!blobs['build.json']) throw new CapForgeError(`The branch ${branch} has no build.json`);
+    const info = JSON.parse(new TextDecoder().decode(await raw(blobs['build.json'])));
+    if (buildId && info.build_id !== buildId) {
+      throw new CapForgeError(`The branch ${branch} holds build ${info.build_id}, not ${buildId}`);
+    }
+    const out = [];
+    for (const name of info.files || []) {
+      if (!blobs[name]) continue;
+      out.push({ name, size: blobs[name].size, data: await raw(blobs[name]) });
+    }
+    return out;
   }
 
   // ---------- helpers to collect files ----------
