@@ -243,7 +243,7 @@ jobs:
               cp=("$RUNNER_TEMP/bs/lib/*" com.google.appinventor.buildserver.Main)
               jopts=()
             fi
-            java -Xmx5g "${jopts[@]}" -cp "${cp[@]}" "${args[@]}" 2>&1 | tee "dist/build-$f.log"
+            java -Xmx5g ${jopts[@]+"${jopts[@]}"} -cp "${cp[@]}" "${args[@]}" 2>&1 | tee "dist/build-$f.log"
             status=${PIPESTATUS[0]}
             echo "::endgroup::"
             if [ "$status" -ne 0 ]; then
