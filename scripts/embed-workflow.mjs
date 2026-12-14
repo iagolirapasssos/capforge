@@ -24,4 +24,5 @@ for (const f of ['capforge.js', 'workflow.js', 'appinventor-workflow.js']) {
   write(`../docs/lib/${f}`, read(`../src/${f}`));
 }
 write('../.github/workflows/capforge-build.yml', yml);
+write('../.github/workflows/appinventor-build.yml', aiYml);
 console.log('workflows embedded, docs/lib updated');

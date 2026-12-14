@@ -1,0 +1,29 @@
+# Self-test of workflow/appinventor-build.yml: builds a project exported by the
+# browser-only App Inventor editor and saves the APK on an output branch, the way
+# the editor's "Build" menu does through compileAppInventor().
+
+name: App Inventor build self-test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "workflow/appinventor-build.yml"
+      - "examples/appinventor/**"
+      - ".github/workflows/appinventor-build-selftest.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/appinventor-build.yml
+    with:
+      build_id: selftest-${{ github.run_id }}
+      formats: apk
+      project_file: examples/appinventor/browser-export.aia
+      output_name: ""
+      buildserver_url: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
+      release_tag: ""
+      output_branch: capforge-output-selftest

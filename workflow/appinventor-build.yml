@@ -31,6 +31,37 @@ on:
       output_branch:
         description: "If set, also save the binaries on this branch (replaced on every build) so a browser can download them through the API"
         default: ""
+  # Also callable from another workflow (used by the CapForge self-test)
+  workflow_call:
+    inputs:
+      build_id:
+        description: "Unique id used by the CapForge client to find this run"
+        type: string
+        default: "manual"
+      formats:
+        description: "Comma separated: apk,aab"
+        type: string
+        default: "apk,aab"
+      project_file:
+        description: "Path of the .aia project in this repository"
+        type: string
+        default: "project.aia"
+      output_name:
+        description: "File name for the output, without extension (default: the app name)"
+        type: string
+        default: ""
+      buildserver_url:
+        description: "Where to download BuildServer.tar.gz"
+        type: string
+        default: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
+      release_tag:
+        description: "If set, publish the binaries as a GitHub Release with this tag"
+        type: string
+        default: ""
+      output_branch:
+        description: "If set, also save the binaries on this branch (replaced on every build) so a browser can download them through the API"
+        type: string
+        default: ""
 
 permissions:
   contents: write
