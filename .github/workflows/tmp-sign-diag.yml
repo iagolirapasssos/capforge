@@ -10,6 +10,7 @@ jobs:
         with: { distribution: temurin, java-version: 21 }
       - run: |
           set -x
+          set +e
           mkdir -p w && cd w
           unzip -q ../examples/appinventor/ios-selftest.aia android.keystore assets/CapForgeTest.mobileprovision
           security cms -D -i assets/CapForgeTest.mobileprovision > p.plist
@@ -46,9 +47,17 @@ jobs:
             security find-identity -v -p codesigning "$kc"
             security find-identity -p codesigning "$kc"
             security dump-keychain "$kc" | grep -E 'class|labl' | head
-            h=$(security find-identity -p codesigning "$kc" | awk 'NR==1{print $2}')
+            h=$(security find-identity -p codesigning "$kc" | grep -oE '[0-9A-F]{40}' | head -1)
             cp bin1 bin-$v
-            codesign --force --sign "$h" --timestamp=none bin-$v; echo "codesign $v: $?"
-            codesign --force --sign "$h" --timestamp=none --keychain "$kc" bin-$v; echo "codesign kc $v: $?"
+            codesign --force --sign "$h" --timestamp=none bin-$v && echo "codesign $v OK" || echo "codesign $v FAILED"
+            codesign --force --sign "$h" --timestamp=none --keychain "$kc" bin-$v && echo "kc $v OK" || echo "kc $v FAILED"
           done
+          # Now trust the fake CA and try again
+          security find-certificate -c "Fake Apple WWDR" -p "$PWD/default.keychain" > ca.pem
+          openssl x509 -in ca.pem -noout -subject -issuer
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem && echo trusted
+          security find-identity -v -p codesigning "$PWD/default.keychain"
+          cp bin1 bin-t
+          codesign --force --sign "$h" --timestamp=none bin-t && echo "TRUSTED OK" || echo "TRUSTED FAILED"
+          codesign -dvv bin-t 2>&1 | head
           echo done
