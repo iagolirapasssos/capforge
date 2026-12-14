@@ -236,10 +236,14 @@ jobs:
             echo "::group::Build $f"
             if [ "$f" = "ipa" ]; then
               cp=("$RUNNER_TEMP/launcher:$RUNNER_TEMP/iosres:$RUNNER_TEMP/bs/lib/*" CapForgeIosMain)
+              # macOS "security import" cannot read the newer PKCS12 encryption that
+              # Java writes by default, so the signing key would be left out.
+              jopts=(-Dkeystore.pkcs12.legacy=true)
             else
               cp=("$RUNNER_TEMP/bs/lib/*" com.google.appinventor.buildserver.Main)
+              jopts=()
             fi
-            java -Xmx5g -cp "${cp[@]}" "${args[@]}" 2>&1 | tee "dist/build-$f.log"
+            java -Xmx5g "${jopts[@]}" -cp "${cp[@]}" "${args[@]}" 2>&1 | tee "dist/build-$f.log"
             status=${PIPESTATUS[0]}
             echo "::endgroup::"
             if [ "$status" -ne 0 ]; then
