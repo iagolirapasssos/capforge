@@ -1,0 +1,153 @@
+# CapForge App Inventor extension workflow
+# Builds an App Inventor extension (.aix) from Java code for Android and adds
+# its Swift code for iOS. Generated and pushed by the CapForge JS API
+# (compileAppInventorExtension) and the App Inventor extension editor.
+#
+# Repository layout:
+#   extension.json        {"package": "com.example.tools", "className": "Tools"}
+#   android/*.java        the component, with @SimpleObject(external = true)
+#   ios/*.swift           a Swift class with the same name (optional)
+# Docs: https://github.com/iagolirapasssos/capforge
+
+name: App Inventor Extension
+run-name: "App Inventor extension ${{ inputs.build_id }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: "Unique id used by the CapForge client to find this run"
+        default: "manual"
+      appinventor_sources:
+        description: "App Inventor sources used to compile the extension"
+        default: "iagolirapasssos/appinventor-sources"
+      appinventor_ref:
+        description: "Branch of those sources"
+        default: "capforge-build"
+      output_branch:
+        description: "If set, also save the .aix on this branch so a browser can download it through the API"
+        default: ""
+  workflow_call:
+    inputs:
+      build_id:
+        type: string
+        default: "manual"
+      appinventor_sources:
+        type: string
+        default: "iagolirapasssos/appinventor-sources"
+      appinventor_ref:
+        type: string
+        default: "capforge-build"
+      output_branch:
+        type: string
+        default: ""
+      extension_dir:
+        description: "Folder of the extension in this repository (for the self-test)"
+        type: string
+        default: "."
+
+permissions:
+  contents: write
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      AI_SOURCES: ${{ inputs.appinventor_sources }}
+      AI_REF: ${{ inputs.appinventor_ref }}
+      EXT_DIR: ${{ inputs.extension_dir || '.' }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: ext
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Read the extension
+        id: info
+        run: |
+          set -euo pipefail
+          cd "ext/$EXT_DIR"
+          [ -f extension.json ] || { echo "::error::extension.json not found"; exit 1; }
+          pkg=$(jq -r '.package // empty' extension.json)
+          [ -n "$pkg" ] || { echo "::error::extension.json has no package"; exit 1; }
+          if ! [[ "$pkg" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]]; then
+            echo "::error::The package \"$pkg\" is not valid. Use lower case words separated by dots, such as com.example.tools."
+            exit 1
+          fi
+          ls android/*.java >/dev/null 2>&1 || { echo "::error::No Java file in android/"; exit 1; }
+          echo "package=$pkg" >> "$GITHUB_OUTPUT"
+          echo "Package: $pkg"
+
+      - name: Get the App Inventor sources
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq ant >/dev/null
+          git clone -q --depth 1 --branch "$AI_REF" "https://github.com/${AI_SOURCES}.git" ai
+          git -C ai submodule update -q --init --depth 1 appinventor/lib/blockly 2>/dev/null || true
+
+      - name: Compile the extension for Android
+        env:
+          PKG: ${{ steps.info.outputs.package }}
+        run: |
+          set -euo pipefail
+          dest="ai/appinventor/components/src/${PKG//.//}"
+          mkdir -p "$dest"
+          cp "ext/$EXT_DIR"/android/*.java "$dest/"
+          cd ai/appinventor/components
+          ant extensions > "$RUNNER_TEMP/ant.log" 2>&1 || {
+            echo "::error::The Java code did not compile"
+            grep -E "error:|\[javac\].*\.java:[0-9]+|ERROR" "$RUNNER_TEMP/ant.log" | grep -v "^\s*$" | head -40
+            tail -30 "$RUNNER_TEMP/ant.log"
+            exit 1
+          }
+          aix=$(find build/extensions -name "$PKG.aix" | head -1)
+          [ -n "$aix" ] || { echo "::error::No $PKG.aix was made. Is the class marked @SimpleObject(external = true)?"; ls build/extensions || true; exit 1; }
+          cp "$aix" "$RUNNER_TEMP/$PKG.aix"
+
+      - name: Add the iOS code
+        env:
+          PKG: ${{ steps.info.outputs.package }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if ls "ext/$EXT_DIR"/ios/*.swift >/dev/null 2>&1; then
+            mkdir -p "$RUNNER_TEMP/pack/$PKG/ios"
+            cp "ext/$EXT_DIR"/ios/*.swift "$RUNNER_TEMP/pack/$PKG/ios/"
+            (cd "$RUNNER_TEMP/pack" && zip -qr "$RUNNER_TEMP/$PKG.aix" "$PKG/ios")
+            echo "Added $(ls "$RUNNER_TEMP/pack/$PKG/ios" | wc -l) Swift file(s) for iOS"
+          else
+            echo "::warning::No Swift file in ios/, so this extension works on Android only."
+          fi
+          cp "$RUNNER_TEMP/$PKG.aix" dist/
+          unzip -l "dist/$PKG.aix"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extension
+          path: dist/*.aix
+
+      - name: Save the extension on the output branch
+        if: inputs.output_branch != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.output_branch }}
+          BUILD_ID: ${{ inputs.build_id }}
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/output-branch"
+          mkdir -p "$tmp"
+          cp dist/*.aix "$tmp"/
+          cd "$tmp"
+          ls *.aix | jq -R . | jq -sc --arg id "$BUILD_ID" '{build_id: $id, files: .}' > build.json
+          cat build.json
+          git init -q -b "$BRANCH"
+          git config user.name "capforge-bot"
+          git config user.email "capforge-bot@users.noreply.github.com"
+          git add -A
+          git commit -qm "Extension of build $BUILD_ID"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "HEAD:refs/heads/$BRANCH"

@@ -1,0 +1,6 @@
+{
+  "package": "com.capforge.texttools",
+  "className": "TextTools",
+  "description": "Text tools that work on Android and iOS.",
+  "version": 1
+}

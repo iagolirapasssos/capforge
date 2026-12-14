@@ -34,6 +34,12 @@ on:
       output_branch:
         description: "If set, also save the binaries on this branch (replaced on every build) so a browser can download them through the API"
         default: ""
+      appinventor_sources:
+        description: "App Inventor sources used to rebuild the iOS player when extensions have iOS code"
+        default: "iagolirapasssos/appinventor-sources"
+      appinventor_ref:
+        description: "Branch of those sources"
+        default: "capforge-build"
   # Also callable from another workflow (used by the CapForge self-test)
   workflow_call:
     inputs:
@@ -65,6 +71,14 @@ on:
         description: "If set, also save the binaries on this branch (replaced on every build) so a browser can download them through the API"
         type: string
         default: ""
+      appinventor_sources:
+        description: "App Inventor sources used to rebuild the iOS player when extensions have iOS code"
+        type: string
+        default: "iagolirapasssos/appinventor-sources"
+      appinventor_ref:
+        description: "Branch of those sources"
+        type: string
+        default: "capforge-build"
 
 permissions:
   contents: write
@@ -116,6 +130,51 @@ jobs:
           JAVA
           javac -cp "$RUNNER_TEMP/bs/lib/*" -d "$RUNNER_TEMP/launcher" "$RUNNER_TEMP/launcher/CapForgeIosMain.java"
           xcodebuild -version
+
+      - name: Add the project's extensions to the iOS player
+        if: env.FOR_IOS == 'true'
+        env:
+          AI_SOURCES: ${{ inputs.appinventor_sources || 'iagolirapasssos/appinventor-sources' }}
+          AI_REF: ${{ inputs.appinventor_ref || 'capforge-build' }}
+        run: |
+          set -euo pipefail
+          # Extensions made with the CapForge extension editor carry their iOS code as
+          # <package>/ios/*.swift. The player app is rebuilt with those classes in it.
+          mkdir -p "$RUNNER_TEMP/swift"
+          (cd "$RUNNER_TEMP/swift" && unzip -qo "$RUNNER_TEMP/project.zip" 'assets/external_comps/*/ios/*.swift' 2>/dev/null) || true
+          files=$(find "$RUNNER_TEMP/swift" -name '*.swift' 2>/dev/null || true)
+          if [ -z "$files" ]; then echo "No iOS extension code in the project"; exit 0; fi
+          echo "iOS extension code:"; echo "$files"
+          git clone -q --depth 1 --branch "$AI_REF" "https://github.com/${AI_SOURCES}.git" "$RUNNER_TEMP/ai"
+          git -C "$RUNNER_TEMP/ai" submodule update -q --init --recursive --depth 1
+          cd "$RUNNER_TEMP/ai/appinventor"
+          mkdir -p components-ios/src/CapForgeExtensions
+          echo "$files" | while read -r f; do cp "$f" components-ios/src/CapForgeExtensions/; done
+          cat > "$RUNNER_TEMP/addfiles.rb" <<'RUBY'
+          require 'xcodeproj'
+          project = Xcodeproj::Project.open('AIComponentKit.xcodeproj')
+          target = project.targets.find { |t| t.name == 'AIComponentKit' }
+          group = project.main_group.find_subpath('CapForgeExtensions', true)
+          refs = ARGV.map { |f| group.new_reference(File.expand_path(f)) }
+          target.add_file_references(refs)
+          project.save
+          puts "Added #{refs.length} file(s) to AIComponentKit"
+          RUBY
+          ruby "$RUNNER_TEMP/addfiles.rb" components-ios/src/CapForgeExtensions/*.swift
+          mkdir -p build/components-ios
+          xcodebuild -workspace AppInventor.xcworkspace -scheme PlayerApp -sdk iphoneos \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/components-ios/PlayerApp.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || {
+              echo "::error::The iOS code of an extension did not compile"
+              grep -E "error:" "$RUNNER_TEMP/xcodebuild.log" | head -30
+              exit 1
+            }
+          mkdir -p build/components-ios/PlayerApp.xcarchive/SwiftSupport
+          bash create-player-ipa.sh > "$RUNNER_TEMP/player-ipa.log" 2>&1 || { tail -30 "$RUNNER_TEMP/player-ipa.log"; exit 1; }
+          cp build/components-ios/PlayerApp-unsigned.ipa "$RUNNER_TEMP/iosres/files/PlayerApp-unsigned.ipa"
+          echo "Rebuilt the iOS player with the extensions"
 
       - name: Prepare project
         run: |

@@ -1,0 +1,26 @@
+# Self-test of workflow/appinventor-extension.yml: builds the TextTools example
+# extension (Java for Android, Swift for iOS) into an .aix.
+
+name: App Inventor extension self-test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "workflow/appinventor-extension.yml"
+      - "examples/appinventor-extension/**"
+      - ".github/workflows/appinventor-extension-selftest.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  texttools:
+    uses: ./.github/workflows/appinventor-extension.yml
+    with:
+      build_id: selftest-ext-${{ github.run_id }}
+      appinventor_sources: iagolirapasssos/appinventor-sources
+      appinventor_ref: capforge-build
+      output_branch: capforge-output-selftest-ext
+      extension_dir: examples/appinventor-extension/texttools
