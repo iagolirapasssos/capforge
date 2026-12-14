@@ -1,0 +1,92 @@
+# Builds the unsigned iOS "PlayerApp" of MIT App Inventor (the app shell that the
+# build server fills with a project's code and assets to make an .ipa) on a macOS
+# runner, and publishes it as PlayerApp-unsigned.ipa in the release
+# "ai-buildserver" of this repository. workflow/appinventor-build.yml uses it for
+# iOS builds.
+
+name: App Inventor iOS player
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: "App Inventor sources repository"
+        default: "iagolirapasssos/appinventor-sources"
+      source_ref:
+        description: "Branch, tag or commit to build"
+        default: "capforge-build"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/appinventor-ios-player.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  player:
+    runs-on: macos-15
+    timeout-minutes: 120
+    env:
+      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/appinventor-sources' }}
+      SOURCE_REF: ${{ inputs.source_ref || 'capforge-build' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Get the App Inventor sources
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$SOURCE_REF" "https://github.com/${SOURCE_REPO}.git" appinventor-sources
+          cd appinventor-sources
+          git submodule update --init --recursive --depth 1
+          git rev-parse HEAD
+
+      - name: Xcode version
+        run: |
+          xcodebuild -version
+          ls -la /Applications/Xcode.app || true
+
+      - name: Archive PlayerApp (unsigned)
+        working-directory: appinventor-sources/appinventor
+        run: |
+          set -o pipefail
+          mkdir -p build/components-ios
+          xcodebuild -workspace AppInventor.xcworkspace -scheme PlayerApp -sdk iphoneos \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/components-ios/PlayerApp.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee xcodebuild.log | grep -E "error:|warning: .*deprecated|\*\* (ARCHIVE|BUILD)" | grep -v deprecated || true
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo "::error::xcodebuild failed ($status)"
+            grep -E "error:" xcodebuild.log | head -40
+            tail -60 xcodebuild.log
+            exit 1
+          fi
+          ls build/components-ios/PlayerApp.xcarchive/Products/Applications
+
+      - name: Make PlayerApp-unsigned.ipa
+        working-directory: appinventor-sources/appinventor
+        run: |
+          set -euo pipefail
+          mkdir -p build/components-ios/PlayerApp.xcarchive/SwiftSupport
+          bash create-player-ipa.sh > player-ipa.log 2>&1 || { tail -40 player-ipa.log; exit 1; }
+          ls -la build/components-ios/PlayerApp-unsigned.ipa
+          cp build/components-ios/PlayerApp-unsigned.ipa "$GITHUB_WORKSPACE/"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-player
+          path: |
+            PlayerApp-unsigned.ipa
+            appinventor-sources/appinventor/xcodebuild.log
+          if-no-files-found: ignore
+
+      - name: Publish in release ai-buildserver
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh release upload ai-buildserver PlayerApp-unsigned.ipa --clobber
