@@ -1,6 +1,9 @@
 # CapForge App Inventor build workflow
 # Compiles an MIT App Inventor project (.aia) into a native Android APK and/or
-# AAB with the App Inventor build server, entirely on a GitHub Actions runner.
+# AAB, or an iOS IPA, with the App Inventor build server, entirely on a GitHub
+# Actions runner. IPA builds run on a macOS runner and need the user's
+# android.keystore (the key of their Apple certificate request) and a
+# .mobileprovision profile among the project's media.
 # Generated and pushed by the CapForge JS API (compileAppInventor).
 # Docs: https://github.com/iagolirapasssos/capforge
 
@@ -14,7 +17,7 @@ on:
         description: "Unique id used by the CapForge client to find this run"
         default: "manual"
       formats:
-        description: "Comma separated: apk,aab"
+        description: "Comma separated: apk,aab, or ipa (an IPA build runs alone on macOS)"
         default: "apk,aab"
       project_file:
         description: "Path of the .aia project in this repository"
@@ -39,7 +42,7 @@ on:
         type: string
         default: "manual"
       formats:
-        description: "Comma separated: apk,aab"
+        description: "Comma separated: apk,aab, or ipa (an IPA build runs alone on macOS)"
         type: string
         default: "apk,aab"
       project_file:
@@ -68,8 +71,9 @@ permissions:
 
 jobs:
   android:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # IPA builds need Xcode, so they run on macOS; APK and AAB builds run on Linux.
+    runs-on: ${{ contains(inputs.formats, 'ipa') && 'macos-15' || 'ubuntu-latest' }}
+    timeout-minutes: 60
     env:
       FORMATS: ${{ inputs.formats }}
       PROJECT_FILE: ${{ inputs.project_file }}
@@ -77,6 +81,7 @@ jobs:
       BS_URL: ${{ inputs.buildserver_url }}
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       IS_PRIVATE: ${{ github.event.repository.private }}
+      FOR_IOS: ${{ contains(inputs.formats, 'ipa') }}
     steps:
       - uses: actions/checkout@v5
 
@@ -93,11 +98,34 @@ jobs:
           tar -xzf "$RUNNER_TEMP/bs.tar.gz" -C "$RUNNER_TEMP/bs"
           ls "$RUNNER_TEMP/bs/lib" | wc -l
 
+      - name: Prepare the iOS build
+        if: env.FOR_IOS == 'true'
+        run: |
+          set -euo pipefail
+          # The build server reads the unsigned iOS player app from /files/PlayerApp-unsigned.ipa on its classpath.
+          mkdir -p "$RUNNER_TEMP/iosres/files" "$RUNNER_TEMP/launcher"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/iosres/files/PlayerApp-unsigned.ipa" "$(dirname "$BS_URL")/PlayerApp-unsigned.ipa"
+          # The command line build server only turns on Android builds; this launcher adds iOS.
+          cat > "$RUNNER_TEMP/launcher/CapForgeIosMain.java" <<'JAVA'
+          public class CapForgeIosMain {
+            public static void main(String[] args) throws Exception {
+              com.google.appinventor.buildserver.tasks.ios.IosBuildFactory.install();
+              com.google.appinventor.buildserver.Main.main(args);
+            }
+          }
+          JAVA
+          javac -cp "$RUNNER_TEMP/bs/lib/*" -d "$RUNNER_TEMP/launcher" "$RUNNER_TEMP/launcher/CapForgeIosMain.java"
+          xcodebuild -version
+
       - name: Prepare project
         run: |
           set -euo pipefail
           [ -f "$PROJECT_FILE" ] || { echo "::error::Project file $PROJECT_FILE not found"; exit 1; }
           cp "$PROJECT_FILE" "$RUNNER_TEMP/project.zip"
+          if [ "$FOR_IOS" = "true" ] && ! unzip -l "$RUNNER_TEMP/project.zip" | grep -qi '\.mobileprovision$'; then
+            echo "::error::An iOS build needs your Apple provisioning profile (.mobileprovision) among the project's media."
+            exit 1
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
             # Use the keystore from the ANDROID_KEYSTORE_BASE64 secret (App Inventor keystores use the password "android")
             mkdir -p "$RUNNER_TEMP/ks"
@@ -109,6 +137,9 @@ jobs:
           elif [ -f android.keystore ]; then
             (zip -q "$RUNNER_TEMP/project.zip" android.keystore)
             echo "Using android.keystore from this repository"
+          elif [ "$FOR_IOS" = "true" ]; then
+            echo "::error::An iOS build needs your android.keystore: the key your Apple certificate request (CSR) was made with. Export the project with its keystore."
+            exit 1
           else
             # Create one App Inventor style keystore (password "android", alias AndroidKey)
             keytool -genkeypair -keystore android.keystore -storepass android -keypass android \
@@ -141,7 +172,12 @@ jobs:
                   --dexCacheDir "$RUNNER_TEMP/dex" --ext "$f")
             [ -n "$OUTPUT_NAME" ] && args+=(--outputFileName "$OUTPUT_NAME.$f")
             echo "::group::Build $f"
-            java -Xmx5g -cp "$RUNNER_TEMP/bs/lib/*" com.google.appinventor.buildserver.Main "${args[@]}" 2>&1 | tee "dist/build-$f.log"
+            if [ "$f" = "ipa" ]; then
+              cp=("$RUNNER_TEMP/launcher:$RUNNER_TEMP/iosres:$RUNNER_TEMP/bs/lib/*" CapForgeIosMain)
+            else
+              cp=("$RUNNER_TEMP/bs/lib/*" com.google.appinventor.buildserver.Main)
+            fi
+            java -Xmx5g -cp "${cp[@]}" "${args[@]}" 2>&1 | tee "dist/build-$f.log"
             status=${PIPESTATUS[0]}
             echo "::endgroup::"
             if [ "$status" -ne 0 ]; then
@@ -157,10 +193,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: appinventor-android
+          name: appinventor-${{ env.FOR_IOS == 'true' && 'ios' || 'android' }}
           path: |
             dist/*.apk
             dist/*.aab
+            dist/*.ipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -179,7 +216,7 @@ jobs:
         run: |
           set -euo pipefail
           shopt -s nullglob
-          files=(dist/*.apk dist/*.aab)
+          files=(dist/*.apk dist/*.aab dist/*.ipa)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber
           else
@@ -197,10 +234,10 @@ jobs:
           shopt -s nullglob
           tmp="$RUNNER_TEMP/output-branch"
           mkdir -p "$tmp"
-          files=(dist/*.apk dist/*.aab)
+          files=(dist/*.apk dist/*.aab dist/*.ipa)
           cp "${files[@]}" "$tmp"/
           cd "$tmp"
-          names=(*.apk *.aab)
+          names=(*.apk *.aab *.ipa)
           printf '%s\n' "${names[@]}" | jq -R . | jq -sc --arg id "$BUILD_ID" '{build_id: $id, files: .}' > build.json
           cat build.json
           git init -q -b "$BRANCH"

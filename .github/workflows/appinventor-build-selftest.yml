@@ -1,6 +1,7 @@
 # Self-test of workflow/appinventor-build.yml: builds a project exported by the
 # browser-only App Inventor editor and saves the APK on an output branch, the way
 # the editor's "Build" menu does through compileAppInventor().
+# It also builds a signed IPA on macOS from a test project.
 
 name: App Inventor build self-test
 
@@ -27,3 +28,17 @@ jobs:
       buildserver_url: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
       release_tag: ""
       output_branch: capforge-output-selftest
+
+  # iOS: the project holds a throwaway test key made the way the browser editor
+  # makes one, and a fake ad hoc profile whose certificate was issued for that
+  # key's certificate request. The IPA is signed but installs on no device.
+  build-ios:
+    uses: ./.github/workflows/appinventor-build.yml
+    with:
+      build_id: selftest-ios-${{ github.run_id }}
+      formats: ipa
+      project_file: examples/appinventor/ios-selftest.aia
+      output_name: ""
+      buildserver_url: "https://github.com/iagolirapasssos/capforge/releases/download/ai-buildserver/BuildServer.tar.gz"
+      release_tag: ""
+      output_branch: capforge-output-selftest-ios
