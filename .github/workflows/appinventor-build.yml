@@ -188,6 +188,22 @@ jobs:
             echo "::error::An iOS build needs your Apple provisioning profile (.mobileprovision) among the project's media."
             exit 1
           fi
+          if [ "$FOR_IOS" = "true" ]; then
+            # codesign fails with errSecInternalComponent when it cannot build the
+            # certificate chain. Reading each profile adds the certificates it was
+            # signed with to the login keychain, and Apple's intermediates cover
+            # the rest.
+            mkdir -p "$RUNNER_TEMP/profiles"
+            unzip -qjo "$RUNNER_TEMP/project.zip" '*.mobileprovision' -d "$RUNNER_TEMP/profiles" || true
+            for prof in "$RUNNER_TEMP"/profiles/*.mobileprovision; do
+              security cms -D -i "$prof" > /dev/null || true
+            done
+            for ca in AppleWWDRCAG2 AppleWWDRCAG3 AppleWWDRCAG4 AppleWWDRCAG5 AppleWWDRCAG6; do
+              if curl -fsSL "https://www.apple.com/certificateauthority/$ca.cer" -o "$RUNNER_TEMP/$ca.cer"; then
+                security import "$RUNNER_TEMP/$ca.cer" -k ~/Library/Keychains/login.keychain-db >/dev/null 2>&1 || true
+              fi
+            done
+          fi
           if [ -n "$KEYSTORE_B64" ]; then
             # Use the keystore from the ANDROID_KEYSTORE_BASE64 secret (App Inventor keystores use the password "android")
             mkdir -p "$RUNNER_TEMP/ks"
