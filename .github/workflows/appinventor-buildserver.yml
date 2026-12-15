@@ -1,5 +1,5 @@
 # Builds the App Inventor build server (BuildServer.jar and its libraries) from
-# iagolirapasssos/appinventor-sources and publishes it as the release
+# iagolirapasssos/capforge-studio and publishes it as the release
 # "ai-buildserver" of this repository. The App Inventor build workflow
 # (workflow/appinventor-build.yml) downloads it from there.
 
@@ -10,7 +10,7 @@ on:
     inputs:
       source_repo:
         description: "App Inventor sources repository"
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       source_ref:
         description: "Branch, tag or commit to build"
         default: "master"
@@ -27,7 +27,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/appinventor-sources' }}
+      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/capforge-studio' }}
       SOURCE_REF: ${{ inputs.source_ref || 'master' }}
     steps:
       - uses: actions/checkout@v5

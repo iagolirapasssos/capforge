@@ -201,6 +201,16 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Use the newest stable Xcode
+        # Apple requires apps uploaded to the App Store to be built with the newest
+        # iOS SDK, so pick the newest non-beta Xcode on the runner.
+        run: |
+          set -euo pipefail
+          x=$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -viE 'beta|_rc' | sort -V | tail -1 || true)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x/Contents/Developer"; fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
       - uses: actions/setup-node@v5
         with:
           node-version: 24

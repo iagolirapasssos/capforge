@@ -91,7 +91,7 @@ console.log(result.success, result.release?.files);
 ```
 
 - The build server comes from the release [`ai-buildserver`](https://github.com/iagolirapasssos/capforge/releases/tag/ai-buildserver),
-  built from [appinventor-sources](https://github.com/iagolirapasssos/appinventor-sources) by
+  built from [CapForge Studio](https://github.com/iagolirapasssos/capforge-studio) by
   `.github/workflows/appinventor-buildserver.yml`.
 - **Signing:** an App Inventor build zip that holds `android.keystore` is signed with it, and the
   repository is then always created private. You can also store a keystore as the secret

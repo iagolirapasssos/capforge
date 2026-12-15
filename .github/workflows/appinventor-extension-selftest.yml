@@ -20,8 +20,8 @@ jobs:
     uses: ./.github/workflows/appinventor-extension.yml
     with:
       build_id: selftest-ext-texttools-${{ github.run_id }}
-      appinventor_sources: iagolirapasssos/appinventor-sources
-      appinventor_ref: capforge-build
+      appinventor_sources: iagolirapasssos/capforge-studio
+      appinventor_ref: master
       output_branch: capforge-output-selftest-ext-texttools
       extension_dir: examples/appinventor-extension/texttools
 
@@ -29,8 +29,8 @@ jobs:
     uses: ./.github/workflows/appinventor-extension.yml
     with:
       build_id: selftest-ext-deviceinfo-${{ github.run_id }}
-      appinventor_sources: iagolirapasssos/appinventor-sources
-      appinventor_ref: capforge-build
+      appinventor_sources: iagolirapasssos/capforge-studio
+      appinventor_ref: master
       output_branch: capforge-output-selftest-ext-deviceinfo
       extension_dir: examples/appinventor-extension/deviceinfo
 
@@ -38,7 +38,7 @@ jobs:
     uses: ./.github/workflows/appinventor-extension.yml
     with:
       build_id: selftest-ext-haptics-${{ github.run_id }}
-      appinventor_sources: iagolirapasssos/appinventor-sources
-      appinventor_ref: capforge-build
+      appinventor_sources: iagolirapasssos/capforge-studio
+      appinventor_ref: master
       output_branch: capforge-output-selftest-ext-haptics
       extension_dir: examples/appinventor-extension/haptics

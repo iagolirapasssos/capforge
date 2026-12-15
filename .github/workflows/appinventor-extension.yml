@@ -20,10 +20,10 @@ on:
         default: "manual"
       appinventor_sources:
         description: "App Inventor sources used to compile the extension"
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       appinventor_ref:
         description: "Branch of those sources"
-        default: "capforge-build"
+        default: "master"
       output_branch:
         description: "If set, also save the .aix on this branch so a browser can download it through the API"
         default: ""
@@ -34,10 +34,10 @@ on:
         default: "manual"
       appinventor_sources:
         type: string
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       appinventor_ref:
         type: string
-        default: "capforge-build"
+        default: "master"
       output_branch:
         type: string
         default: ""

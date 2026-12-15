@@ -11,10 +11,10 @@ on:
     inputs:
       source_repo:
         description: "App Inventor sources repository"
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       source_ref:
         description: "Branch, tag or commit to build"
-        default: "capforge-build"
+        default: "master"
   push:
     branches: [main]
     paths:
@@ -28,8 +28,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 120
     env:
-      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/appinventor-sources' }}
-      SOURCE_REF: ${{ inputs.source_ref || 'capforge-build' }}
+      SOURCE_REPO: ${{ inputs.source_repo || 'iagolirapasssos/capforge-studio' }}
+      SOURCE_REF: ${{ inputs.source_ref || 'master' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -41,10 +41,15 @@ jobs:
           git submodule update --init --recursive --depth 1
           git rev-parse HEAD
 
-      - name: Xcode version
+      - name: Use the newest stable Xcode
+        # Apple requires apps uploaded to the App Store to be built with the newest
+        # iOS SDK, so pick the newest non-beta Xcode on the runner.
         run: |
+          set -euo pipefail
+          x=$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -viE 'beta|_rc' | sort -V | tail -1 || true)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x/Contents/Developer"; fi
           xcodebuild -version
-          ls -la /Applications/Xcode.app || true
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Archive PlayerApp (unsigned)
         working-directory: appinventor-sources/appinventor

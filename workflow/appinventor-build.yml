@@ -36,10 +36,10 @@ on:
         default: ""
       appinventor_sources:
         description: "App Inventor sources used to rebuild the iOS player when extensions have iOS code"
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       appinventor_ref:
         description: "Branch of those sources"
-        default: "capforge-build"
+        default: "master"
   # Also callable from another workflow (used by the CapForge self-test)
   workflow_call:
     inputs:
@@ -74,11 +74,11 @@ on:
       appinventor_sources:
         description: "App Inventor sources used to rebuild the iOS player when extensions have iOS code"
         type: string
-        default: "iagolirapasssos/appinventor-sources"
+        default: "iagolirapasssos/capforge-studio"
       appinventor_ref:
         description: "Branch of those sources"
         type: string
-        default: "capforge-build"
+        default: "master"
 
 permissions:
   contents: write
@@ -98,6 +98,17 @@ jobs:
       FOR_IOS: ${{ contains(inputs.formats, 'ipa') }}
     steps:
       - uses: actions/checkout@v5
+      - name: Use the newest stable Xcode
+        if: env.FOR_IOS == 'true'
+        # Apple requires apps uploaded to the App Store to be built with the newest
+        # iOS SDK, so pick the newest non-beta Xcode on the runner.
+        run: |
+          set -euo pipefail
+          x=$(ls -d /Applications/Xcode_[0-9]*.app 2>/dev/null | grep -viE 'beta|_rc' | sort -V | tail -1 || true)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x/Contents/Developer"; fi
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
 
       - uses: actions/setup-java@v5
         with:
@@ -135,8 +146,8 @@ jobs:
       - name: Add the project's extensions to the iOS player
         if: env.FOR_IOS == 'true'
         env:
-          AI_SOURCES: ${{ inputs.appinventor_sources || 'iagolirapasssos/appinventor-sources' }}
-          AI_REF: ${{ inputs.appinventor_ref || 'capforge-build' }}
+          AI_SOURCES: ${{ inputs.appinventor_sources || 'iagolirapasssos/capforge-studio' }}
+          AI_REF: ${{ inputs.appinventor_ref || 'master' }}
         run: |
           set -euo pipefail
           # Extensions made with the CapForge extension editor carry their iOS code as
