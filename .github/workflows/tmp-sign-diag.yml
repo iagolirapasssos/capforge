@@ -1,0 +1,54 @@
+# Temporary: finds why codesign fails in the iOS self-test. Removed after use.
+name: tmp sign diag
+on: workflow_dispatch
+jobs:
+  diag:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21 }
+      - run: |
+          set -x
+          mkdir -p w && cd w
+          security find-certificate -a -c "Fake" | grep labl || echo "no fake in default search list (before)"
+          unzip -q ../examples/appinventor/ios-selftest.aia android.keystore assets/CapForgeTest.mobileprovision
+          security cms -D -i assets/CapForgeTest.mobileprovision > p.plist
+          security find-certificate -a -c "Fake" | grep labl || echo "no fake in default search list (after cms)"
+          /usr/libexec/PlistBuddy -c 'Print :DeveloperCertificates:0' p.plist > cert.der
+          openssl x509 -inform der -in cert.der -out cert.pem
+          cat > P.java <<'J'
+          import java.io.*; import java.security.*; import java.security.cert.*;
+          public class P { public static void main(String[] a) throws Exception {
+            if (a[0].equals("run")) { Process p = new ProcessBuilder(java.util.Arrays.copyOfRange(a,1,a.length)).inheritIO().start(); System.out.println("java-run exit " + p.waitFor()); return; }
+            KeyStore ks = KeyStore.getInstance("JKS"); ks.load(new FileInputStream("android.keystore"), "android".toCharArray());
+            Key k = ks.getKey("androidkey", "android".toCharArray());
+            java.security.cert.Certificate c = CertificateFactory.getInstance("X.509").generateCertificate(new FileInputStream("cert.pem"));
+            KeyStore o = KeyStore.getInstance("PKCS12"); o.load(null, "appinventor".toCharArray());
+            o.setKeyEntry("appinventor", k, "appinventor".toCharArray(), new java.security.cert.Certificate[]{c});
+            o.store(new FileOutputStream(a[0]), "appinventor".toCharArray()); } }
+          J
+          javac P.java && java P a.p12
+          kc="$PWD/t/55A28E35455EC2BA16089C1B926A859C0DDF724A.keychain"; mkdir -p t
+          security create-keychain -p appinventor "$kc"
+          security import a.p12 -k "$kc" -t agg -f pkcs12 -P appinventor -T /usr/bin/codesign
+          security unlock-keychain -p appinventor "$kc"
+          security set-keychain-settings -lut 7200 "$kc"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -k appinventor "$kc" > /dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          echo "== certs in build keychain"; security find-certificate -a "$kc" | grep labl
+          security find-certificate -a -c "Fake" -p > fakeca.pem 2>/dev/null; wc -c fakeca.pem
+          security delete-certificate -c "Fake Apple WWDR" "$kc" && echo "deleted fake ca from kc"
+          for kcx in $(security list-keychains -d user | tr -d '"'); do security delete-certificate -c "Fake Apple WWDR" "$kcx" 2>/dev/null && echo "deleted fake ca from $kcx"; done
+          mkdir -p X.framework && cp /usr/bin/true X.framework/X
+          h=55A28E35455EC2BA16089C1B926A859C0DDF724A
+          cp /usr/bin/true binA
+          codesign --force --sign $h --timestamp=none binA && echo "A no-chain OK" || echo "A no-chain FAILED"
+          cp /usr/bin/true binJ
+          java P run /usr/bin/codesign --force --sign $h --timestamp=none binJ
+          if [ -s fakeca.pem ]; then security import fakeca.pem -k "$kc" && echo "re-added fake ca"; fi
+          cp /usr/bin/true binB
+          codesign --force --sign $h --timestamp=none binB && echo "B with-chain OK" || echo "B with-chain FAILED"
+          cp /usr/bin/true binJ2
+          java P run /usr/bin/codesign --force --sign $h --timestamp=none binJ2
+          echo done
