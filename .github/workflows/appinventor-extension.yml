@@ -171,9 +171,33 @@ jobs:
 
       - name: Install CapForge CLI
         if: steps.info.outputs.compiler == 'capforge-cli'
-        uses: iagolirapasssos/capforge-cli@v1
+        env:
+          CLI_VERSION: ${{ inputs.cli_version || 'latest' }}
+        run: |
+          set -euo pipefail
+          repo=iagolirapasssos/capforge-cli
+          if [ "$CLI_VERSION" = latest ]; then
+            url="https://github.com/$repo/releases/latest/download/capforge-x86_64-linux.zip"
+          else
+            url="https://github.com/$repo/releases/download/v${CLI_VERSION#v}/capforge-x86_64-linux.zip"
+          fi
+          home="$HOME/.rush"
+          curl --fail --location --silent --show-error -o "$RUNNER_TEMP/capforge.zip" "$url" || {
+            echo "::error::Could not download CapForge CLI ($url)"; exit 1; }
+          unzip -oq "$RUNNER_TEMP/capforge.zip" -d "$home"
+          chmod +x "$home"/bin/*
+          echo "$home/bin" >> "$GITHUB_PATH"
+          "$home/bin/capforge" --version
+
+      - uses: actions/cache@v4
+        if: steps.info.outputs.compiler == 'capforge-cli'
         with:
-          version: ${{ inputs.cli_version || 'latest' }}
+          path: |
+            ~/.rush/ai2
+            ~/.rush/cache
+            ~/.m2/repository
+          key: capforge-cli-${{ inputs.cli_version || 'latest' }}-${{ hashFiles('ext/**/extension.json') }}
+          restore-keys: capforge-cli-
 
       - name: Compile the extension with CapForge CLI
         if: steps.info.outputs.compiler == 'capforge-cli'
