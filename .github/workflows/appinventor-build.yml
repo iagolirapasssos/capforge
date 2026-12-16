@@ -248,6 +248,26 @@ jobs:
             fi
           fi
 
+      - name: Download the Google Mobile Ads SDK (only for apps with AdMob)
+        if: env.FOR_IOS != 'true'
+        run: |
+          set -euo pipefail
+          # The Google SDK is not part of the public build server; when the app
+          # has an AdMob component, the newest SDK is downloaded here from
+          # Google's Maven repository for this build only.
+          mkdir -p "$RUNNER_TEMP/scm"
+          unzip -qo "$RUNNER_TEMP/project.zip" '*.scm' -d "$RUNNER_TEMP/scm" 2>/dev/null || true
+          if grep -rqF '"$Type":"AdMob' "$RUNNER_TEMP/scm"; then
+            if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
+              echo "::error::This build server has no AdMob support yet."; exit 1
+            fi
+            ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh"
+            echo "CAPFORGE_ADMOB_DIR=$RUNNER_TEMP/admob" >> "$GITHUB_ENV"
+            echo "Google Mobile Ads SDK $(cat "$RUNNER_TEMP/admob/SDK_VERSION")"
+          else
+            echo "The app has no AdMob component."
+          fi
+
       - name: Build
         run: |
           set -euo pipefail

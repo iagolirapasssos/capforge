@@ -55,7 +55,13 @@ jobs:
           set -euo pipefail
           RUN=appinventor-sources/appinventor/buildserver/build/run
           ls "$RUN/lib" | head -50
-          tar -czf BuildServer.tar.gz -C "$RUN" lib
+          # AdMob: the scripts that download the Google SDK in each user's
+          # build, plus the support libraries they compare against.
+          A=appinventor-sources/appinventor/lib/admob
+          mkdir -p "$RUN/admob"
+          cp "$A"/fetch-admob.sh "$A"/resolve.py "$A"/prepare.py "$A"/manifest-components.txt "$A"/VERSION "$RUN/admob/"
+          cp -r appinventor-sources/appinventor/lib/android/support "$RUN/admob/support"
+          tar -czf BuildServer.tar.gz -C "$RUN" lib admob
           echo "commit=$(git -C appinventor-sources rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           ls -la BuildServer.tar.gz
 
