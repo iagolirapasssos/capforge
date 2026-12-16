@@ -1,5 +1,6 @@
 # Self-test of workflow/appinventor-extension.yml: builds the example
-# extensions (Java for Android, Swift for iOS) into an .aix.
+# extensions (Java for Android, Swift for iOS) into an .aix, with App Inventor's
+# build and with CapForge CLI.
 
 name: App Inventor extension self-test
 
@@ -42,3 +43,14 @@ jobs:
       appinventor_ref: master
       output_branch: capforge-output-selftest-ext-haptics
       extension_dir: examples/appinventor-extension/haptics
+
+  texttools-cli:
+    uses: ./.github/workflows/appinventor-extension.yml
+    with:
+      build_id: selftest-ext-texttools-cli-${{ github.run_id }}
+      appinventor_sources: iagolirapasssos/capforge-studio
+      appinventor_ref: master
+      output_branch: capforge-output-selftest-ext-texttools-cli
+      extension_dir: examples/appinventor-extension/texttools
+      compiler: capforge-cli
+      cli_version: latest
