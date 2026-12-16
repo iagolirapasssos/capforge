@@ -116,7 +116,7 @@ jobs:
                 exit 1
               } ;;
             capforge-cli)
-              ls android/*.java android/*.kt >/dev/null 2>&1 || { echo "::error::No Java or Kotlin file in android/"; exit 1; } ;;
+              { compgen -G "android/*.java" || compgen -G "android/*.kt"; } >/dev/null || { echo "::error::No Java or Kotlin file in android/"; exit 1; } ;;
             *) echo "::error::Unknown compiler \"$compiler\". Use appinventor or capforge-cli."; exit 1 ;;
           esac
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
