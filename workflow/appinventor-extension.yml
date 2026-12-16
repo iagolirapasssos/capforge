@@ -1,11 +1,19 @@
 # CapForge App Inventor extension workflow
-# Builds an App Inventor extension (.aix) from Java code for Android and adds
-# its Swift code for iOS. Generated and pushed by the CapForge JS API
+# Builds an App Inventor extension (.aix) for Android and adds its Swift code
+# for iOS. Generated and pushed by the CapForge JS API
 # (compileAppInventorExtension) and the App Inventor extension editor.
 #
+# Two compilers:
+#   appinventor   App Inventor's own build (ant extensions). Java only.
+#   capforge-cli  CapForge CLI (https://github.com/iagolirapasssos/capforge-cli),
+#                 based on Rush: Java or Kotlin, Maven dependencies, R8.
+#
 # Repository layout:
-#   extension.json        {"package": "com.example.tools", "className": "Tools"}
-#   android/*.java        the component, with @SimpleObject(external = true)
+#   extension.json        {"package": "com.example.tools", "className": "Tools",
+#                          "compiler": "appinventor" or "capforge-cli",
+#                          "version": "1.0.0", "minSdk": 21,
+#                          "dependencies": ["group:artifact:version"]}
+#   android/*.java|*.kt   the component (.kt only with capforge-cli)
 #   ios/*.swift           a Swift class with the same name (optional)
 # Docs: https://github.com/iagolirapasssos/capforge
 
@@ -27,6 +35,12 @@ on:
       output_branch:
         description: "If set, also save the .aix on this branch so a browser can download it through the API"
         default: ""
+      compiler:
+        description: "appinventor or capforge-cli (empty: as extension.json says, else appinventor)"
+        default: ""
+      cli_version:
+        description: "CapForge CLI version, like 1.0.0, or latest"
+        default: "latest"
   workflow_call:
     inputs:
       build_id:
@@ -41,6 +55,14 @@ on:
       output_branch:
         type: string
         default: ""
+      compiler:
+        description: "appinventor or capforge-cli (empty: as extension.json says, else appinventor)"
+        type: string
+        default: ""
+      cli_version:
+        description: "CapForge CLI version, like 1.0.0, or latest"
+        type: string
+        default: "latest"
       extension_dir:
         description: "Folder of the extension in this repository (for the self-test)"
         type: string
@@ -69,6 +91,8 @@ jobs:
 
       - name: Read the extension
         id: info
+        env:
+          INPUT_COMPILER: ${{ inputs.compiler }}
         run: |
           set -euo pipefail
           cd "ext/$EXT_DIR"
@@ -79,11 +103,28 @@ jobs:
             echo "::error::The package \"$pkg\" is not valid. Use lower case words separated by dots, such as com.example.tools."
             exit 1
           fi
-          ls android/*.java >/dev/null 2>&1 || { echo "::error::No Java file in android/"; exit 1; }
+          compiler="${INPUT_COMPILER:-}"
+          [ -n "$compiler" ] || compiler=$(jq -r '.compiler // "appinventor"' extension.json)
+          case "$compiler" in
+            appinventor)
+              ls android/*.java >/dev/null 2>&1 || {
+                if ls android/*.kt >/dev/null 2>&1; then
+                  echo "::error::App Inventor's compiler takes Java only. Choose CapForge CLI to build Kotlin."
+                else
+                  echo "::error::No Java file in android/"
+                fi
+                exit 1
+              } ;;
+            capforge-cli)
+              ls android/*.java android/*.kt >/dev/null 2>&1 || { echo "::error::No Java or Kotlin file in android/"; exit 1; } ;;
+            *) echo "::error::Unknown compiler \"$compiler\". Use appinventor or capforge-cli."; exit 1 ;;
+          esac
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
-          echo "Package: $pkg"
+          echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
+          echo "Package: $pkg, compiler: $compiler"
 
       - name: Get the App Inventor sources
+        if: steps.info.outputs.compiler == 'appinventor'
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -y -qq ant >/dev/null
@@ -91,6 +132,7 @@ jobs:
           git -C ai submodule update -q --init --depth 1 appinventor/lib/blockly 2>/dev/null || true
 
       - name: Compile the extension for Android
+        if: steps.info.outputs.compiler == 'appinventor'
         env:
           PKG: ${{ steps.info.outputs.package }}
         run: |
@@ -110,6 +152,7 @@ jobs:
           cp "$aix" "$RUNNER_TEMP/$PKG.aix"
 
       - name: Add the iOS code
+        if: steps.info.outputs.compiler == 'appinventor'
         env:
           PKG: ${{ steps.info.outputs.package }}
         run: |
@@ -125,6 +168,105 @@ jobs:
           fi
           cp "$RUNNER_TEMP/$PKG.aix" dist/
           unzip -l "dist/$PKG.aix"
+
+      - name: Install CapForge CLI
+        if: steps.info.outputs.compiler == 'capforge-cli'
+        uses: iagolirapasssos/capforge-cli@v1
+        with:
+          version: ${{ inputs.cli_version || 'latest' }}
+
+      - name: Compile the extension with CapForge CLI
+        if: steps.info.outputs.compiler == 'capforge-cli'
+        env:
+          PKG: ${{ steps.info.outputs.package }}
+        run: |
+          set -euo pipefail
+          proj="$RUNNER_TEMP/cli-project"
+          python3 - "ext/$EXT_DIR" "$proj" <<'PY'
+          import json, os, re, shutil, sys
+
+          src, proj = sys.argv[1], sys.argv[2]
+          info = json.load(open(os.path.join(src, 'extension.json')))
+          pkg = info['package']
+
+          def to_rush(code):
+              # App Inventor's own style (@DesignerComponent and @SimpleObject)
+              # becomes @Extension, which CapForge CLI (like Rush) reads.
+              if re.search(r'@Extension\b', code):
+                  return code
+              m = re.search(r'@DesignerComponent\s*\(', code)
+              if not m:
+                  return code
+              depth, i = 1, m.end()
+              while depth and i < len(code):
+                  if code[i] == '"':
+                      i += 1
+                      while code[i] != '"':
+                          i += 2 if code[i] == '\\' else 1
+                  elif code[i] == '(':
+                      depth += 1
+                  elif code[i] == ')':
+                      depth -= 1
+                  i += 1
+              args = code[m.end():i - 1]
+              desc = re.search(r'description\s*=\s*((?:"(?:[^"\\]|\\.)*"\s*\+?\s*)+)', args)
+              icon = re.search(r'iconName\s*=\s*("(?:[^"\\]|\\.)*")', args)
+              parts = []
+              if desc:
+                  parts.append('description = ' + desc.group(1).strip().rstrip('+').strip())
+              if icon and re.match(r'"https?://', icon.group(1)):
+                  parts.append('icon = ' + icon.group(1))
+              code = code[:m.start()] + '@Extension(' + ', '.join(parts) + ')' + code[i:]
+              code = re.sub(r'@SimpleObject\s*(\([^)]*\))?\s*', '', code)
+              code = re.sub(r'import\s+com\.google\.appinventor\.components\.annotations\.(DesignerComponent|SimpleObject)\s*;\s*', '', code)
+              return re.sub(r'(package\s+[\w.]+\s*;)', r'\1\n\nimport com.google.appinventor.components.annotations.Extension;', code, count=1)
+
+          dest = os.path.join(proj, 'src', *pkg.split('.'))
+          os.makedirs(dest, exist_ok=True)
+          kotlin = False
+          for name in sorted(os.listdir(os.path.join(src, 'android'))):
+              if name.endswith('.java') or name.endswith('.kt'):
+                  kotlin |= name.endswith('.kt')
+                  code = open(os.path.join(src, 'android', name)).read()
+                  if name.endswith('.java'):
+                      code = to_rush(code)
+                  open(os.path.join(dest, name), 'w').write(code)
+          if os.path.isdir(os.path.join(src, 'ios')):
+              shutil.copytree(os.path.join(src, 'ios'), os.path.join(proj, 'ios'))
+          if os.path.isdir(os.path.join(src, 'assets')):
+              shutil.copytree(os.path.join(src, 'assets'), os.path.join(proj, 'assets'))
+          os.makedirs(os.path.join(proj, 'deps'), exist_ok=True)
+
+          deps = [d for d in info.get('dependencies', []) if isinstance(d, str) and d.strip()]
+          kt = '2.4.20'
+          if kotlin and not any(d.startswith('org.jetbrains.kotlin:kotlin-stdlib') for d in deps):
+              deps.insert(0, 'org.jetbrains.kotlin:kotlin-stdlib:' + kt)
+          version = str(info.get('version') or '1.0.0')
+          lines = ['version: ' + json.dumps(version),
+                   'min_sdk: ' + str(int(info.get('minSdk') or 21))]
+          if kotlin:
+              lines += ['kotlin:', '  compiler_version: ' + json.dumps(kt)]
+          if deps:
+              lines += ['dependencies:'] + ['- ' + json.dumps(d.strip()) for d in deps]
+          open(os.path.join(proj, 'rush.yml'), 'w').write('\n'.join(lines) + '\n')
+          open(os.path.join(proj, 'src', 'AndroidManifest.xml'), 'w').write(
+              '<?xml version="1.0" encoding="utf-8"?>\n'
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">\n'
+              '    <application>\n    </application>\n</manifest>\n' % pkg)
+          open(os.path.join(proj, 'src', 'proguard-rules.pro'), 'w').write(
+              '-keep @com.google.appinventor.components.annotations.Extension public class * {\n'
+              '  public *;\n}\n'
+              '-keepnames class * implements com.google.appinventor.components.common.OptionList {\n'
+              '  *;\n}\n'
+              '-dontwarn androidx.annotation.**\n')
+          print(open(os.path.join(proj, 'rush.yml')).read())
+          PY
+          cd "$proj"
+          capforge deps sync
+          capforge build
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp out/*.aix "$GITHUB_WORKSPACE/dist/"
+          unzip -l "$GITHUB_WORKSPACE"/dist/*.aix
 
       - uses: actions/upload-artifact@v4
         with:
