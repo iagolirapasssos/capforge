@@ -143,6 +143,51 @@ jobs:
           javac -cp "$RUNNER_TEMP/bs/lib/*" -d "$RUNNER_TEMP/launcher" "$RUNNER_TEMP/launcher/CapForgeIosMain.java"
           xcodebuild -version
 
+      - name: Add the project's extensions to the iOS player
+        if: env.FOR_IOS == 'true'
+        env:
+          AI_SOURCES: ${{ inputs.appinventor_sources || 'iagolirapasssos/capforge-studio' }}
+          AI_REF: ${{ inputs.appinventor_ref || 'master' }}
+        run: |
+          set -euo pipefail
+          # Extensions made with the CapForge extension editor carry their iOS code as
+          # <package>/ios/*.swift. The player app is rebuilt with those classes in it.
+          mkdir -p "$RUNNER_TEMP/swift"
+          (cd "$RUNNER_TEMP/swift" && unzip -qo "$RUNNER_TEMP/project.zip" 'assets/external_comps/*/ios/*.swift' 2>/dev/null) || true
+          files=$(find "$RUNNER_TEMP/swift" -name '*.swift' 2>/dev/null || true)
+          if [ -z "$files" ]; then echo "No iOS extension code in the project"; exit 0; fi
+          echo "iOS extension code:"; echo "$files"
+          git clone -q --depth 1 --branch "$AI_REF" "https://github.com/${AI_SOURCES}.git" "$RUNNER_TEMP/ai"
+          git -C "$RUNNER_TEMP/ai" submodule update -q --init --recursive --depth 1
+          cd "$RUNNER_TEMP/ai/appinventor"
+          mkdir -p components-ios/src/CapForgeExtensions
+          echo "$files" | while read -r f; do cp "$f" components-ios/src/CapForgeExtensions/; done
+          cat > "$RUNNER_TEMP/addfiles.rb" <<'RUBY'
+          require 'xcodeproj'
+          project = Xcodeproj::Project.open('AIComponentKit.xcodeproj')
+          target = project.targets.find { |t| t.name == 'AIComponentKit' }
+          group = project.main_group.find_subpath('CapForgeExtensions', true)
+          refs = ARGV.map { |f| group.new_reference(File.expand_path(f)) }
+          target.add_file_references(refs)
+          project.save
+          puts "Added #{refs.length} file(s) to AIComponentKit"
+          RUBY
+          ruby "$RUNNER_TEMP/addfiles.rb" components-ios/src/CapForgeExtensions/*.swift
+          mkdir -p build/components-ios
+          xcodebuild -workspace AppInventor.xcworkspace -scheme PlayerApp -sdk iphoneos \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -archivePath build/components-ios/PlayerApp.xcarchive \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || {
+              echo "::error::The iOS code of an extension did not compile"
+              grep -E "error:" "$RUNNER_TEMP/xcodebuild.log" | head -30
+              exit 1
+            }
+          mkdir -p build/components-ios/PlayerApp.xcarchive/SwiftSupport
+          bash create-player-ipa.sh > "$RUNNER_TEMP/player-ipa.log" 2>&1 || { tail -30 "$RUNNER_TEMP/player-ipa.log"; exit 1; }
+          cp build/components-ios/PlayerApp-unsigned.ipa "$RUNNER_TEMP/iosres/files/PlayerApp-unsigned.ipa"
+          echo "Rebuilt the iOS player with the extensions"
+
       - name: Prepare project
         run: |
           set -euo pipefail
@@ -203,157 +248,30 @@ jobs:
             fi
           fi
 
-      - name: Add the project's extensions to the iOS player
-        if: env.FOR_IOS == 'true'
-        env:
-          AI_SOURCES: ${{ inputs.appinventor_sources || 'iagolirapasssos/capforge-studio' }}
-          AI_REF: ${{ inputs.appinventor_ref || 'master' }}
-        run: |
-          set -euo pipefail
-          # Extensions made with CapForge carry their iOS code as
-          # <package>/ios/*.swift, and optionally the Info.plist keys they need
-          # as <package>/ios/Info.plist. The player app is rebuilt with those
-          # classes and keys in it. This runs after "Prepare project", which
-          # makes project.zip.
-          ext="$RUNNER_TEMP/ext-ios"
-          rm -rf "$ext"; mkdir -p "$ext"
-          (cd "$ext" && unzip -qo "$RUNNER_TEMP/project.zip" 'assets/external_comps/*/ios/*' 2>/dev/null) || true
-          files=$(find "$ext" -name '*.swift' 2>/dev/null | sort || true)
-          if [ -z "$files" ]; then echo "No iOS extension code in the project"; exit 0; fi
-          echo "iOS extension code:"; echo "$files"
-          git clone -q --depth 1 --branch "$AI_REF" "https://github.com/${AI_SOURCES}.git" "$RUNNER_TEMP/ai"
-          git -C "$RUNNER_TEMP/ai" submodule update -q --init --recursive --depth 1
-          cd "$RUNNER_TEMP/ai/appinventor"
-          dest=components-ios/src/CapForgeExtensions
-          mkdir -p "$dest"
-          # Two extensions can each have a Utils.swift, and Xcode refuses two
-          # files with one name, so each file is prefixed with its package.
-          echo "$files" | while read -r f; do
-            pkg=$(basename "$(dirname "$(dirname "$f")")")
-            cp "$f" "$dest/${pkg//./_}__$(basename "$f")"
-          done
-          cat > "$RUNNER_TEMP/addfiles.rb" <<'RUBY'
-          require 'xcodeproj'
-          project = Xcodeproj::Project.open('AIComponentKit.xcodeproj')
-          target = project.targets.find { |t| t.name == 'AIComponentKit' }
-          group = project.main_group.find_subpath('CapForgeExtensions', true)
-          refs = ARGV.map { |f| group.new_reference(File.expand_path(f)) }
-          target.add_file_references(refs)
-          project.save
-          puts "Added #{refs.length} file(s) to AIComponentKit"
-          RUBY
-          ruby "$RUNNER_TEMP/addfiles.rb" "$dest"/*.swift
-          # Extension assets: App Inventor's iOS build copies only the files at
-          # the top of assets/, so the assets of each extension go into the
-          # player as CapForgeExtensionAssets/<package>/. The Swift code finds
-          # them under Bundle.main.resourcePath.
-          assets="$RUNNER_TEMP/ext-assets"
-          rm -rf "$assets"; mkdir -p "$assets"
-          (cd "$assets" && unzip -qo "$RUNNER_TEMP/project.zip" 'assets/external_comps/*/assets/*' 2>/dev/null) || true
-          if [ -d "$assets/assets/external_comps" ] && [ -n "$(find "$assets/assets/external_comps" -type f -path '*/assets/*' | head -1)" ]; then
-            bundle=PlayerApp/CapForgeExtensionAssets
-            rm -rf "$bundle"; mkdir -p "$bundle"
-            for dir in "$assets"/assets/external_comps/*/assets; do
-              [ -d "$dir" ] || continue
-              pkg=$(basename "$(dirname "$dir")")
-              mkdir -p "$bundle/$pkg"
-              cp -R "$dir"/. "$bundle/$pkg/"
-            done
-            cat > "$RUNNER_TEMP/addassets.rb" <<'RUBY'
-          require 'xcodeproj'
-          project = Xcodeproj::Project.open('PlayerApp.xcodeproj')
-          target = project.targets.find { |t| t.name == 'PlayerApp' }
-          ref = project.main_group.new_reference(File.expand_path(ARGV[0]))
-          ref.last_known_file_type = 'folder'
-          target.resources_build_phase.add_file_reference(ref, true)
-          project.save
-          puts "Added #{ARGV[0]} to the PlayerApp resources"
-          RUBY
-            ruby "$RUNNER_TEMP/addassets.rb" "$bundle"
-            find "$bundle" -type f | sed 's|^PlayerApp/||'
-          fi
-          # Info.plist keys from the extensions: usage texts for privacy-protected
-          # features and a few other keys. iOS stops an app that uses such a
-          # feature without its text. The build server keeps these keys, but
-          # writes 7 usage texts itself from the project's properties, so those 7
-          # also go to project.properties when the project doesn't set them.
-          plists=$(find "$ext" -path '*/ios/Info.plist' 2>/dev/null | sort || true)
-          if [ -n "$plists" ]; then
-            mkdir -p "$RUNNER_TEMP/props"
-            (cd "$RUNNER_TEMP/props" && unzip -qo "$RUNNER_TEMP/project.zip" 'youngandroidproject/project.properties')
-            python3 - PlayerApp/Info.plist "$RUNNER_TEMP/props/youngandroidproject/project.properties" $plists <<'PY'
-          import plistlib, re, sys
-          target, props_path, sources = sys.argv[1], sys.argv[2], sys.argv[3:]
-          with open(target, 'rb') as f:
-              app = plistlib.load(f)
-          LISTS = {'UIBackgroundModes', 'LSApplicationQueriesSchemes', 'NSBonjourServices'}
-          OTHER = {'NSAppTransportSecurity', 'ITSAppUsesNonExemptEncryption', 'UIFileSharingEnabled',
-                   'LSSupportsOpeningDocumentsInPlace', 'NFCReaderUsageDescription'}
-          BUILD_SERVER = {'NSBluetoothAlwaysUsageDescription', 'NSBluetoothPeripheralUsageDescription',
-                          'NSContactsUsageDescription', 'NSMicrophoneUsageDescription', 'NSCameraUsageDescription',
-                          'NSSpeechRecognitionUsageDescription', 'NSLocationWhenInUseUsageDescription'}
-          props = open(props_path, encoding='utf-8').read()
-          added = []
-          for src in sources:
-              with open(src, 'rb') as f:
-                  ext = plistlib.load(f)
-              for key, value in ext.items():
-                  if key in LISTS and isinstance(value, list):
-                      have = app.setdefault(key, [])
-                      have.extend(v for v in value if v not in have)
-                  elif key.endswith('UsageDescription') and isinstance(value, str):
-                      app[key] = value
-                      if key in BUILD_SERVER and not re.search(r'(?m)^' + key + r'\s*=', props):
-                          text = value.replace('\\', '\\\\').replace('\n', '\\n')
-                          props += ('' if props.endswith('\n') else '\n') + key + '=' + text + '\n'
-                  elif key in OTHER:
-                      app[key] = value
-                  else:
-                      print(f'::warning::{src.split("external_comps/")[-1]}: the key {key} is not one an extension can set, so it was left out')
-                      continue
-                  added.append(key)
-          with open(target, 'wb') as f:
-              plistlib.dump(app, f)
-          with open(props_path, 'w', encoding='utf-8') as f:
-              f.write(props)
-          print('Info.plist keys from the extensions: ' + (', '.join(sorted(set(added))) or 'none'))
-          PY
-            (cd "$RUNNER_TEMP/props" && zip -q "$RUNNER_TEMP/project.zip" youngandroidproject/project.properties)
-          fi
-          mkdir -p build/components-ios
-          xcodebuild -workspace AppInventor.xcworkspace -scheme PlayerApp -sdk iphoneos \
-            -configuration Release -destination 'generic/platform=iOS' \
-            -archivePath build/components-ios/PlayerApp.xcarchive \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            archive > "$RUNNER_TEMP/xcodebuild.log" 2>&1 || {
-              echo "::error::The iOS code of an extension did not compile"
-              grep -E "error:" "$RUNNER_TEMP/xcodebuild.log" | head -30
-              exit 1
-            }
-          mkdir -p build/components-ios/PlayerApp.xcarchive/SwiftSupport
-          bash create-player-ipa.sh > "$RUNNER_TEMP/player-ipa.log" 2>&1 || { tail -30 "$RUNNER_TEMP/player-ipa.log"; exit 1; }
-          cp build/components-ios/PlayerApp-unsigned.ipa "$RUNNER_TEMP/iosres/files/PlayerApp-unsigned.ipa"
-          echo "Rebuilt the iOS player with the extensions"
-
-      - name: Download the Google Mobile Ads SDK (only for apps with AdMob)
+      - name: Download the Google SDKs (only for apps with AdMob or In App Billing)
         if: env.FOR_IOS != 'true'
         run: |
           set -euo pipefail
-          # The Google SDK is not part of the public build server; when the app
-          # has an AdMob component, the newest SDK is downloaded here from
-          # Google's Maven repository for this build only.
+          # The Google SDKs are not part of the public build server; when the app
+          # has an AdMob or InAppBilling component, the newest SDK is downloaded
+          # here from Google's Maven repository for this build only.
           mkdir -p "$RUNNER_TEMP/scm"
           unzip -qo "$RUNNER_TEMP/project.zip" '*.scm' -d "$RUNNER_TEMP/scm" 2>/dev/null || true
-          if grep -rqF '"$Type":"AdMob' "$RUNNER_TEMP/scm"; then
-            if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
-              echo "::error::This build server has no AdMob support yet."; exit 1
-            fi
-            ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh"
-            echo "CAPFORGE_ADMOB_DIR=$RUNNER_TEMP/admob" >> "$GITHUB_ENV"
-            echo "Google Mobile Ads SDK $(cat "$RUNNER_TEMP/admob/SDK_VERSION")"
-          else
-            echo "The app has no AdMob component."
+          KINDS=()
+          if grep -rqF '"$Type":"AdMob' "$RUNNER_TEMP/scm"; then KINDS+=(ads); fi
+          if grep -rqF '"$Type":"InAppBilling"' "$RUNNER_TEMP/scm"; then KINDS+=(billing); fi
+          if [ ${#KINDS[@]} -eq 0 ]; then
+            echo "The app has no AdMob or InAppBilling component."; exit 0
           fi
+          if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
+            echo "::error::This build server has no AdMob support yet."; exit 1
+          fi
+          if [[ " ${KINDS[*]} " == *" billing "* ]] && ! grep -q billing "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
+            echo "::error::This build server has no In App Billing support yet."; exit 1
+          fi
+          ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh" "${KINDS[@]}"
+          echo "CAPFORGE_ADMOB_DIR=$RUNNER_TEMP/admob" >> "$GITHUB_ENV"
+          cat "$RUNNER_TEMP/admob/SDKS.txt" 2>/dev/null || echo "Google Mobile Ads SDK $(cat "$RUNNER_TEMP/admob/SDK_VERSION")"
 
       - name: Build
         run: |
