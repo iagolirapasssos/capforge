@@ -248,26 +248,31 @@ jobs:
             fi
           fi
 
-      - name: Download the Google SDKs (only for apps with AdMob or In App Billing)
+      - name: Download the Google SDKs (only for apps with AdMob, In App Billing or Computer Vision)
         if: env.FOR_IOS != 'true'
         run: |
           set -euo pipefail
           # The Google SDKs are not part of the public build server; when the app
-          # has an AdMob or InAppBilling component, the newest SDK is downloaded
+          # has an AdMob, InAppBilling or Computer Vision component, the newest SDK
+          # (Mobile Ads, Play Billing or ML Kit) is downloaded
           # here from Google's Maven repository for this build only.
           mkdir -p "$RUNNER_TEMP/scm"
           unzip -qo "$RUNNER_TEMP/project.zip" '*.scm' -d "$RUNNER_TEMP/scm" 2>/dev/null || true
           KINDS=()
           if grep -rqF '"$Type":"AdMob' "$RUNNER_TEMP/scm"; then KINDS+=(ads); fi
           if grep -rqF '"$Type":"InAppBilling"' "$RUNNER_TEMP/scm"; then KINDS+=(billing); fi
+          if grep -rqE '"\$Type":"(TextRecognizer|FaceDetector|BarcodeDetector|ImageLabeler)"' "$RUNNER_TEMP/scm"; then KINDS+=(vision); fi
           if [ ${#KINDS[@]} -eq 0 ]; then
-            echo "The app has no AdMob or InAppBilling component."; exit 0
+            echo "The app has no AdMob, InAppBilling or Computer Vision component."; exit 0
           fi
           if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
             echo "::error::This build server has no AdMob support yet."; exit 1
           fi
           if [[ " ${KINDS[*]} " == *" billing "* ]] && ! grep -q billing "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
             echo "::error::This build server has no In App Billing support yet."; exit 1
+          fi
+          if [[ " ${KINDS[*]} " == *" vision "* ]] && ! grep -q vision "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
+            echo "::error::This build server has no Computer Vision support yet."; exit 1
           fi
           ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh" "${KINDS[@]}"
           echo "CAPFORGE_ADMOB_DIR=$RUNNER_TEMP/admob" >> "$GITHUB_ENV"
