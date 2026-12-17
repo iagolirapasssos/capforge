@@ -54,3 +54,13 @@ jobs:
       extension_dir: examples/appinventor-extension/texttools
       compiler: capforge-cli
       cli_version: latest
+
+  project-cli:
+    uses: ./.github/workflows/appinventor-extension.yml
+    with:
+      build_id: selftest-ext-project-cli-${{ github.run_id }}
+      appinventor_sources: iagolirapasssos/capforge-studio
+      appinventor_ref: master
+      output_branch: capforge-output-selftest-ext-project-cli
+      extension_dir: examples/appinventor-extension/teste-project
+      cli_version: latest

@@ -14,6 +14,8 @@
 #                          "version": "1.0.0", "minSdk": 21,
 #                          "dependencies": ["group:artifact:version"]}
 #   android/*.java|*.kt   the component (.kt only with capforge-cli)
+# or, for capforge-cli, a whole CapForge CLI project: capforge.yml, src/ (Java or
+#   Kotlin, AndroidManifest.xml, proguard-rules.pro), assets/, deps/ and ios/
 #   ios/*.swift           a Swift class with the same name (optional)
 # Docs: https://github.com/iagolirapasssos/capforge
 
@@ -96,17 +98,27 @@ jobs:
         run: |
           set -euo pipefail
           cd "ext/$EXT_DIR"
-          [ -f extension.json ] || { echo "::error::extension.json not found"; exit 1; }
-          pkg=$(jq -r '.package // empty' extension.json)
+          project=false
+          if [ -f capforge.yml ] || [ -f rush.yml ] || [ -f rush.yaml ]; then project=true; fi
+          [ -f extension.json ] || $project || { echo "::error::extension.json not found"; exit 1; }
+          pkg=""
+          if [ -f extension.json ]; then pkg=$(jq -r '.package // empty' extension.json); fi
+          if [ -z "$pkg" ] && $project && [ -f src/AndroidManifest.xml ]; then
+            pkg=$(sed -n 's/.*package="\([^"]*\)".*/\1/p' src/AndroidManifest.xml | head -1)
+          fi
           [ -n "$pkg" ] || { echo "::error::extension.json has no package"; exit 1; }
           if ! [[ "$pkg" =~ ^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$ ]]; then
             echo "::error::The package \"$pkg\" is not valid. Use lower case words separated by dots, such as com.example.tools."
             exit 1
           fi
           compiler="${INPUT_COMPILER:-}"
-          [ -n "$compiler" ] || compiler=$(jq -r '.compiler // "appinventor"' extension.json)
+          if [ -z "$compiler" ]; then
+            if $project; then compiler=capforge-cli
+            else compiler=$(jq -r '.compiler // "appinventor"' extension.json); fi
+          fi
           case "$compiler" in
             appinventor)
+              if $project; then echo "::error::This is a CapForge CLI project (capforge.yml). Build it with the capforge-cli compiler."; exit 1; fi
               ls android/*.java >/dev/null 2>&1 || {
                 if ls android/*.kt >/dev/null 2>&1; then
                   echo "::error::App Inventor's compiler takes Java only. Choose CapForge CLI to build Kotlin."
@@ -116,9 +128,14 @@ jobs:
                 exit 1
               } ;;
             capforge-cli)
-              { compgen -G "android/*.java" || compgen -G "android/*.kt"; } >/dev/null || { echo "::error::No Java or Kotlin file in android/"; exit 1; } ;;
+              if $project; then
+                [ -n "$(find src -name '*.java' -o -name '*.kt' 2>/dev/null | head -1)" ] || { echo "::error::No Java or Kotlin file in src/"; exit 1; }
+              else
+                { compgen -G "android/*.java" || compgen -G "android/*.kt"; } >/dev/null || { echo "::error::No Java or Kotlin file in android/"; exit 1; }
+              fi ;;
             *) echo "::error::Unknown compiler \"$compiler\". Use appinventor or capforge-cli."; exit 1 ;;
           esac
+          echo "project=$project" >> "$GITHUB_OUTPUT"
           echo "package=$pkg" >> "$GITHUB_OUTPUT"
           echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
           echo "Package: $pkg, compiler: $compiler"
@@ -210,6 +227,20 @@ jobs:
           import json, os, re, shutil, sys
 
           src, proj = sys.argv[1], sys.argv[2]
+
+          if any(os.path.isfile(os.path.join(src, f)) for f in ('capforge.yml', 'rush.yml', 'rush.yaml')):
+              # A whole CapForge CLI project, as the editor or `capforge create` makes it.
+              skip = {'.git', '.capforge', '.rush', 'out', 'build', '.idea', '.gradle', 'extension.json'}
+              shutil.copytree(src, proj, ignore=lambda d, names: [n for n in names if n in skip])
+              os.makedirs(os.path.join(proj, 'deps'), exist_ok=True)
+              yml = next(f for f in ('capforge.yml', 'rush.yml', 'rush.yaml') if os.path.isfile(os.path.join(proj, f)))
+              # Older CapForge CLI versions read rush.yml, newer ones capforge.yml.
+              for other in ('capforge.yml', 'rush.yml'):
+                  if not os.path.exists(os.path.join(proj, other)):
+                      shutil.copy(os.path.join(proj, yml), os.path.join(proj, other))
+              print(open(os.path.join(proj, 'capforge.yml')).read())
+              sys.exit(0)
+
           info = json.load(open(os.path.join(src, 'extension.json')))
           pkg = info['package']
 
@@ -272,7 +303,8 @@ jobs:
               lines += ['kotlin:', '  compiler_version: ' + json.dumps(kt)]
           if deps:
               lines += ['dependencies:'] + ['- ' + json.dumps(d.strip()) for d in deps]
-          open(os.path.join(proj, 'rush.yml'), 'w').write('\n'.join(lines) + '\n')
+          for name in ('capforge.yml', 'rush.yml'):
+              open(os.path.join(proj, name), 'w').write('\n'.join(lines) + '\n')
           open(os.path.join(proj, 'src', 'AndroidManifest.xml'), 'w').write(
               '<?xml version="1.0" encoding="utf-8"?>\n'
               '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="%s">\n'
@@ -283,7 +315,7 @@ jobs:
               '-keepnames class * implements com.google.appinventor.components.common.OptionList {\n'
               '  *;\n}\n'
               '-dontwarn androidx.annotation.**\n')
-          print(open(os.path.join(proj, 'rush.yml')).read())
+          print(open(os.path.join(proj, 'capforge.yml')).read())
           PY
           cd "$proj"
           capforge deps sync
