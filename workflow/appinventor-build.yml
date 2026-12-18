@@ -361,7 +361,19 @@ jobs:
           cp "${files[@]}" "$tmp"/
           cd "$tmp"
           names=(*.apk *.aab *.ipa)
-          printf '%s\n' "${names[@]}" | jq -R . | jq -sc --arg id "$BUILD_ID" '{build_id: $id, files: .}' > build.json
+          # A browser cannot reliably download one big blob through the GitHub API
+          # (the stream is reset), so files over 20 MB are saved in 20 MB parts
+          # that the CapForge client joins again.
+          parts='{}'
+          for n in "${names[@]}"; do
+            if [ "$(wc -c < "$n" | tr -d " ")" -gt 20971520 ]; then
+              split -b 20m -a 3 "$n" "$n.part"
+              rm "$n"
+              list=$(ls "$n".part* | jq -R . | jq -sc .)
+              parts=$(jq -c --arg n "$n" --argjson l "$list" '. + {($n): $l}' <<< "$parts")
+            fi
+          done
+          printf '%s\n' "${names[@]}" | jq -R . | jq -sc --arg id "$BUILD_ID" --argjson parts "$parts" '{build_id: $id, files: ., parts: $parts}' > build.json
           cat build.json
           git init -q -b "$BRANCH"
           git config user.name "capforge-bot"
