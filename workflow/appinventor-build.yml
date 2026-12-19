@@ -248,7 +248,7 @@ jobs:
             fi
           fi
 
-      - name: Download the Google SDKs (only for apps with AdMob, In App Billing or Computer Vision)
+      - name: Download the ad, billing and vision SDKs (only for apps that use them)
         if: env.FOR_IOS != 'true'
         run: |
           set -euo pipefail
@@ -262,8 +262,10 @@ jobs:
           if grep -rqF '"$Type":"AdMob' "$RUNNER_TEMP/scm"; then KINDS+=(ads); fi
           if grep -rqF '"$Type":"InAppBilling"' "$RUNNER_TEMP/scm"; then KINDS+=(billing); fi
           if grep -rqE '"\$Type":"(TextRecognizer|FaceDetector|BarcodeDetector|ImageLabeler)"' "$RUNNER_TEMP/scm"; then KINDS+=(vision); fi
+          if grep -rqF '"$Type":"StartIo' "$RUNNER_TEMP/scm"; then KINDS+=(startio); fi
+          if grep -rqF '"$Type":"Unity' "$RUNNER_TEMP/scm"; then KINDS+=(unity); fi
           if [ ${#KINDS[@]} -eq 0 ]; then
-            echo "The app has no AdMob, InAppBilling or Computer Vision component."; exit 0
+            echo "The app has no AdMob, Start.io, Unity Ads, InAppBilling or Computer Vision component."; exit 0
           fi
           if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
             echo "::error::This build server has no AdMob support yet."; exit 1
@@ -274,6 +276,11 @@ jobs:
           if [[ " ${KINDS[*]} " == *" vision "* ]] && ! grep -q vision "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
             echo "::error::This build server has no Computer Vision support yet."; exit 1
           fi
+          for k in startio unity; do
+            if [[ " ${KINDS[*]} " == *" $k "* ]] && ! grep -q "$k)" "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
+              echo "::error::This build server has no $k ads support yet."; exit 1
+            fi
+          done
           ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh" "${KINDS[@]}"
           echo "CAPFORGE_ADMOB_DIR=$RUNNER_TEMP/admob" >> "$GITHUB_ENV"
           cat "$RUNNER_TEMP/admob/SDKS.txt" 2>/dev/null || echo "Google Mobile Ads SDK $(cat "$RUNNER_TEMP/admob/SDK_VERSION")"
