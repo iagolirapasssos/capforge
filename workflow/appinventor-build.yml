@@ -264,8 +264,9 @@ jobs:
           if grep -rqE '"\$Type":"(TextRecognizer|FaceDetector|BarcodeDetector|ImageLabeler)"' "$RUNNER_TEMP/scm"; then KINDS+=(vision); fi
           if grep -rqF '"$Type":"StartIo' "$RUNNER_TEMP/scm"; then KINDS+=(startio); fi
           if grep -rqF '"$Type":"Unity' "$RUNNER_TEMP/scm"; then KINDS+=(unity); fi
+          if grep -rqF '"$Type":"PlayGames"' "$RUNNER_TEMP/scm"; then KINDS+=(games); fi
           if [ ${#KINDS[@]} -eq 0 ]; then
-            echo "The app has no AdMob, Start.io, Unity Ads, InAppBilling or Computer Vision component."; exit 0
+            echo "The app has no AdMob, Start.io, Unity Ads, InAppBilling, Computer Vision or PlayGames component."; exit 0
           fi
           if [ ! -f "$RUNNER_TEMP/bs/admob/fetch-admob.sh" ]; then
             echo "::error::This build server has no AdMob support yet."; exit 1
@@ -276,9 +277,9 @@ jobs:
           if [[ " ${KINDS[*]} " == *" vision "* ]] && ! grep -q vision "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
             echo "::error::This build server has no Computer Vision support yet."; exit 1
           fi
-          for k in startio unity; do
+          for k in startio unity games; do
             if [[ " ${KINDS[*]} " == *" $k "* ]] && ! grep -q "$k)" "$RUNNER_TEMP/bs/admob/fetch-admob.sh"; then
-              echo "::error::This build server has no $k ads support yet."; exit 1
+              echo "::error::This build server has no $k support yet."; exit 1
             fi
           done
           ADMOB_OUT="$RUNNER_TEMP/admob" bash "$RUNNER_TEMP/bs/admob/fetch-admob.sh" "${KINDS[@]}"
